@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snapvault"
+version = "0.1.0"
+description = "Turn shared captures into Markdown notes in your own repository."
+requires-python = ">=3.11"
+dependencies = ["requests>=2.31", "PyYAML>=6"]
+license = {text = "MIT"}
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["snapvault*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100

@@ -1,0 +1,41 @@
+name: Process captures
+on:
+  push:
+    paths:
+      - 'inbox/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: snapvault-process-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  process:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install .
+      - name: Process inbox and publish results
+        shell: bash
+        run: |
+          status=0
+          python -m snapvault process || status=$?
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Process captures"
+            for attempt in 1 2 3; do
+              git pull --rebase && git push && break
+              if [ "$attempt" = 3 ]; then exit 1; fi
+            done
+          fi
+          exit "$status"

@@ -1,0 +1,59 @@
+# Inbox protocol (version 1)
+
+Clients commit captures to their own repository under
+`inbox/<YYYYMMDDTHHMMSSZ>-<8 lowercase hex id>/`. The timestamp is UTC and
+must match `created_at` at second precision. Generate a random eight-digit
+hexadecimal ID and check for collisions against existing captures and
+`.snapvault/processed/<id>.json`. IDs are unique across the repository's
+lifetime, including after deletion. A retry must reuse the original ID and
+payload.
+
+Each directory contains `capture.json` (UTF-8 JSON), zero or more attachments
+and an empty file named `READY`. Commit the manifest and all attachments
+before publishing READY, or include them in the same atomic commit. Never
+publish READY before all content is present. After READY, treat the payload
+as immutable.
+
+Example manifest:
+
+```json
+{
+  "schema_version": 1,
+  "id": "a1b2c3d4",
+  "created_at": "2026-01-01T12:30:00Z",
+  "client": {"name": "Share client", "version": "1.0", "platform": "android"},
+  "kind": "url",
+  "url": "https://example.com/article",
+  "note": "Read later",
+  "source_app": "Browser",
+  "files": []
+}
+```
+
+The canonical machine-readable shape is [capture.schema.json](spec/capture.schema.json).
+The required fields are schema_version (integer 1), id, created_at, client
+(name, version and platform, all nonempty strings), kind and files.
+Kind is url, text or file. URL captures require an HTTP(S) url, text captures
+require text, and file captures require at least one attachment. The optional
+note is the user's reason for capturing. Optional source_app identifies the
+sharing application. Optional fields are strings when present.
+
+Each files entry contains name (unique basename in the capture directory),
+mime (nonempty MIME type), size (byte count), sha256 (lowercase hexadecimal
+SHA-256 of the exact bytes). Names must avoid directory separators and the
+reserved names capture.json, READY and ERROR.md. Any capture kind may include
+attachments. The default maximum is 25 MB (25,000,000 bytes) per file,
+configurable via max_file_mb. The processor checks sizes and hashes.
+
+The action processes only directories containing READY. It creates a Markdown
+note and copies attachments into the configured attachment directory under the
+capture ID. A committed completion record in .snapvault/processed prevents
+duplicate notes even if an ID is submitted again. Keep these records. On
+success the original capture directory is deleted by default, or moved to
+processed/ when after_process is move. On failure the capture stays in inbox
+with ERROR.md describing the error. Correct the failed payload or environment
+and dispatch processing again. A dry run previews outcomes without writing.
+
+The default filename is the ID followed by .md. Custom patterns may use
+{id}, {date}, {title} (sanitized), and {source_type}. Choose unique filenames
+to avoid collisions. Paths in configuration are repository-relative.

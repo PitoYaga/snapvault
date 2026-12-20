@@ -1,0 +1,6 @@
+notes_dir: notes
+attachments_dir: notes/attachments
+template: templates/default.md
+filename_pattern: "{id}.md"
+after_process: delete
+max_file_mb: 25
