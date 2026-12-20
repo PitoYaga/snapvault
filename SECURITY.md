@@ -47,3 +47,12 @@ clients may create invalid captures, and processing may be interrupted.
 - The publication workflow stages literal file paths recorded by processing.
   It retries rejected pushes on the latest fetched branch, at most three
   times, on its dedicated checkout.
+
+Remote images are rendered as ordinary links by default to avoid automatic
+network requests (including tracking pixels and local-network destinations)
+when a note is opened. Set `embed_remote_images: true` in `snapvault.yml`
+to enable remote image embedding. Local attachments can still be embedded.
+Code fences use an explicit language allowlist and template delimiters are
+interrupted with zero-width joiners. Control and bidirectional override
+characters are removed from rendered text. Output is capped at 4 MB, with
+a truncation notice when content exceeds the rendering budget.

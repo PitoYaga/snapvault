@@ -1,5 +1,7 @@
+from collections import Counter
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from itertools import chain
 from urllib.parse import urljoin
 
 from snapvault.models import Note
@@ -18,11 +20,17 @@ from snapvault.render import (
 )
 
 PRIORITY = 100
-HIDDEN = {"script", "style", "nav", "footer", "header", "aside", "noscript", "head"}
+HIDDEN = {"script", "style", "nav", "footer", "header", "aside", "noscript", "head",
+          "iframe", "object", "template", "form", "svg", "title"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "param", "source", "track", "wbr"}
-CONTAINERS = {"div", "section", "article", "main", "body", "html", "li"}
+CONTAINERS = {
+    "div", "section", "article", "main", "body", "html", "li", "table", "thead",
+    "tbody", "tfoot", "tr", "td", "th", "figure", "figcaption", "details", "summary",
+    "dl", "dt", "dd",
+}
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+BLOCK_TAGS = CONTAINERS | HEADINGS | {"p", "pre", "blockquote", "ul", "ol"}
 
 
 @dataclass
@@ -39,28 +47,68 @@ class ArticleParser(HTMLParser):
         self.stack = [self.root]
         self.title = None
         self.main = None
-        self.overflow = 0
+        self.overflow = []
+        self.overflow_counts = Counter()
 
     def handle_starttag(self, tag, attrs):
+        # HTMLParser leaves optional paragraph and list-item end tags open.
+        if tag in BLOCK_TAGS:
+            for ancestor in reversed(self.overflow):
+                if ancestor == "p":
+                    self.handle_endtag("p")
+                    break
+                if ancestor in CONTAINERS | HIDDEN | {"ul", "ol"}:
+                    break
+            else:
+                for parent in reversed(self.stack):
+                    if parent.tag == "p":
+                        self.handle_endtag("p")
+                        break
+                    if parent.tag in CONTAINERS | HIDDEN | {"ul", "ol"}:
+                        break
+        if tag == "li":
+            for ancestor in chain(reversed(self.overflow), (node.tag for node in reversed(self.stack))):
+                if ancestor in {"ul", "ol"} | HIDDEN:
+                    break
+                if ancestor == "li":
+                    self.handle_endtag("li")
+                    break
         if self.overflow or len(self.stack) >= 32:
             if tag not in VOID:
-                self.overflow += 1
+                self.overflow.append(tag)
+                self.overflow_counts[tag] += 1
             return
         node = Element(tag, dict(attrs))
         self.stack[-1].children.append(node)
-        if tag == "title":
+        ancestors = {parent.tag for parent in self.stack}
+        if tag == "title" and self.title is None and "head" in ancestors and not (
+            ancestors & (HIDDEN - {"head"})
+        ):
             self.title = node
-        if tag in {"article", "main"} and self.main is None:
+        if tag in {"article", "main"} and self.main is None and not ancestors & HIDDEN:
             self.main = node
         if tag not in VOID:
             self.stack.append(node)
 
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.handle_endtag(tag)
+
     def handle_endtag(self, tag):
-        if self.overflow:
-            self.overflow -= 1
+        if tag in VOID:
+            return
+        if self.overflow_counts[tag]:
+            while self.overflow:
+                ancestor = self.overflow.pop()
+                self.overflow_counts[ancestor] -= 1
+                if ancestor == tag:
+                    break
             return
         for index in range(len(self.stack) - 1, 0, -1):
             if self.stack[index].tag == tag:
+                self.overflow.clear()
+                self.overflow_counts.clear()
                 del self.stack[index:]
                 break
 
@@ -72,6 +120,10 @@ class ArticleParser(HTMLParser):
 def plain(node):
     if isinstance(node, str):
         return node
+    if node.tag in HIDDEN:
+        return ""
+    if node.tag == "br":
+        return "\n"
     return "".join(plain(child) for child in node.children)
 
 
@@ -90,13 +142,21 @@ def inline(node, url):
     if node.tag == "a":
         return [Link(plain(node), urljoin(url, node.attrs.get("href") or ""))]
     if node.tag == "img":
-        return [Image(urljoin(url, node.attrs.get("src") or ""), node.attrs.get("alt") or "")]
+        src = (node.attrs.get("src") or "").strip()
+        return [Image(urljoin(url, src), node.attrs.get("alt") or "")] if src else []
     children = [item for child in node.children for item in inline(child, url)]
     if node.tag in {"em", "i"}:
         return [Emphasis(children)]
     if node.tag in {"strong", "b"}:
         return [Strong(children)]
     return children
+
+
+def contains_blocks(node):
+    return isinstance(node, Element) and (
+        node.tag in BLOCK_TAGS
+        or any(contains_blocks(child) for child in node.children)
+    )
 
 
 def blocks(nodes, url):
@@ -114,7 +174,7 @@ def blocks(nodes, url):
         tag = node.tag
         if tag in HIDDEN:
             continue
-        if tag in CONTAINERS | HEADINGS | {"p", "pre", "blockquote", "ul", "ol"}:
+        if contains_blocks(node):
             flush()
             if tag in HEADINGS:
                 result.append(Heading(int(tag[1]), inline(node, url)))
@@ -124,8 +184,10 @@ def blocks(nodes, url):
                 result.append(Quote(blocks(node.children, url)))
             elif tag in {"ul", "ol"}:
                 result.append(ListBlock([
-                    blocks(child.children, url) for child in node.children
-                    if isinstance(child, Element) and child.tag == "li"
+                    blocks(child.children if isinstance(child, Element) and child.tag == "li"
+                           else [child], url) for child in node.children
+                    if not isinstance(child, str) or child.strip()
+                    if not isinstance(child, Element) or child.tag not in HIDDEN
                 ], ordered=tag == "ol"))
             else:
                 result.extend(blocks(node.children, url))
@@ -148,7 +210,9 @@ def extract(capture, ctx):
         parser.feed(fetched.text)
         parser.close()
         body = blocks((parser.main or parser.root).children, fetched.url or url)
-        title = plain(parser.title).strip() if parser.title else ""
+        title = ""
+        if parser.title:
+            title = "".join(plain(child) for child in parser.title.children).strip()
         return Note(title or url, body or fallback)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return Note(url, fallback)

@@ -4,11 +4,15 @@ import pytest
 
 from snapvault.render import (
     CodeBlock,
+    Emphasis,
     Heading,
+    Image,
+    LineBreak,
     Link,
     ListBlock,
     Paragraph,
     Quote,
+    Strong,
     Text,
     render_blocks,
 )
@@ -51,7 +55,8 @@ def test_structured_golden():
 
 
 def test_literal_golden():
-    result = render_blocks([Paragraph([Text("`x\n- [a](javascript:alert(1))\n`")])])
+    result = render_blocks([Paragraph([Text("`x\n- [a](javascript:alert(1))\n`")]),
+                            Paragraph([Text("Hello, it's e.g. (fine) - ok.")])])
     assert result == (Path(__file__).parent / "fixtures/render-literal.md").read_text().rstrip("\n")
 
 
@@ -80,3 +85,74 @@ def test_valid_links_and_invalid_links_have_expected_count():
     assert result.count("](<") == 2
     assert "javascript:" not in result
     assert "unsafe" in result
+
+
+@pytest.mark.parametrize("marker", [
+    "1. item", "1) item", "- item", "+ item", "* item", "> [!note]", "# heading",
+    "===", "---", "_ _ _", "| table", "    indent", "[[wiki]]", "![[embed]]",
+    "%% comment %%", "==highlight==", "#tag", "$math$", "^id", "~~strike~~",
+    "**strong**", "__strong__", "<html>", "&lt;", "\\escape",
+])
+def test_literal_markdown_triggers(marker):
+    output = render_blocks([Paragraph([Text(marker)])])
+    assert output != marker
+    assert not output.startswith("    ")
+
+
+def test_adjacent_literal_fragments_are_escaped_together():
+    assert render_blocks([Paragraph([Text("%"), Text("%"), Text(" hidden")])]) == r"\%\% hidden"
+    assert render_blocks([Paragraph([Text("Hello "), Strong([Text("w")]), Text(" it's")])]) == (
+        "Hello **w** it's"
+    )
+
+
+def test_remote_image_policy_and_empty_link_labels():
+    image = Image("https://example.org/pixel", "picture")
+    blocks = [Paragraph([image, Image("", "missing")])]
+    assert render_blocks(blocks) == "[Image: picture](<https://example.org/pixel>)"
+    assert render_blocks(blocks, embed_remote_images=True) == "![picture](<https://example.org/pixel>)"
+    assert render_blocks([Paragraph([Link("", image.url)])]) == (
+        "[https://example.org/pixel](<https://example.org/pixel>)"
+    )
+
+
+@pytest.mark.parametrize("lang", ["templater", "dataviewjs", "PYTHON", "python extra", ""])
+def test_code_block_templates_and_control_characters(lang):
+    output = render_blocks([CodeBlock("<% x %> {{ y }}\x00\x1b\u202e\u2066", lang)])
+    assert output == "```\n<\u200d% x %\u200d> {\u200d{ y }\u200d}\n```"
+    assert render_blocks([Paragraph([Text("a\x00\x1b\u202ab\u2069")])]) == "ab"
+
+
+@pytest.mark.parametrize("wrapper,marker", [(Emphasis, "*"), (Strong, "**")])
+def test_emphasis_line_break_boundaries(wrapper, marker):
+    assert render_blocks([Paragraph([wrapper([LineBreak(), Text("b"), LineBreak()])])]) == (
+        marker + "b" + marker
+    )
+
+
+def test_url_escape_percent_and_extension_delimiters():
+    url = "https://example.org/a%20b%xy[]$?a=1&b=2"
+    assert render_blocks([Paragraph([Link("click", url)])]) == (
+        "[click](<https://example.org/a%20b%25xy%5B%5D%24?a=1%26b=2>)"
+    )
+
+
+def test_expanded_output_limit():
+    output = render_blocks([Paragraph([Text("&" * 190_000)]) for _ in range(12)])
+    assert len(output.encode("utf-8")) <= 4_000_000
+    assert output.endswith("(Content truncated.)")
+    assert output.split("\n\n")[0].endswith("&amp;")
+
+
+def test_template_runs_are_fully_interrupted():
+    output = render_blocks([CodeBlock("{{{{{ }}}}} <%>")])
+    assert all(token not in output for token in ("{{", "}}", "<%", "%>"))
+
+
+def test_exclamation_and_hyphen_only_escape_when_needed():
+    assert render_blocks([Paragraph([Text("Hello! - ok. 1.example")])]) == (
+        "Hello! - ok. 1.example"
+    )
+    assert render_blocks([Paragraph([Text("!"), Link("click", "https://example.org")])]) == (
+        r"\![click](<https://example.org>)"
+    )

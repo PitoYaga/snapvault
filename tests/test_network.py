@@ -314,7 +314,7 @@ def test_article_decodes_character_references_as_text(tmp_path):
             b"<script>hidden</script>")
     note, name = serve(tmp_path, "https://example.org/story", html)
     assert name == "article"
-    assert r"&lt;script&gt;alert\(1\)&lt;\/script&gt; ok" in render_blocks(note.blocks)
+    assert r"&lt;script&gt;alert(1)&lt;/script&gt; ok" in render_blocks(note.blocks)
     assert "hidden" not in render_blocks(note.blocks)
 
 

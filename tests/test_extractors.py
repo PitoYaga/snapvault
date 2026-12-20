@@ -83,4 +83,48 @@ def test_article_structure(tmp_path):
     assert "javascript:" not in body and "bad" in body
     assert "- One\n- Two" in body and "> Quote" in body
     assert "```\nif x < y:\n    print(`x`)\n```" in body
-    assert "![picture](<https://example.org/image.png>)" in body
+    assert "[Image: picture](<https://example.org/image.png>)" in body
+
+
+def parse_article(html):
+    from snapvault.extractors.article import ArticleParser, blocks, plain
+
+    parser = ArticleParser()
+    parser.feed(html)
+    parser.close()
+    title = "".join(plain(child) for child in parser.title.children) if parser.title else ""
+    return title, render_blocks(blocks((parser.main or parser.root).children, "https://example.org/"))
+
+
+def test_article_hidden_content_and_title():
+    title, body = parse_article(
+        "<head><title>Real title</title></head><body><nav><article>hidden</article></nav>"
+        "<aside><article>hidden</article></aside><main><title>fake</title>"
+        "<svg><title>wrong</title></svg><iframe>hidden</iframe><object>hidden</object>"
+        "<template>hidden</template><form>hidden</form><a href='/'>visible<script>hidden</script>"
+        "<style>hidden</style></a><pre>first<br/>second<script>hidden</script></pre>"
+        "<img src=''><img alt='missing'></main></body>"
+    )
+    assert title == "Real title"
+    assert body == "[visible](<https://example.org/>)\n\n```\nfirst\nsecond\n```"
+    assert parse_article("<title>fake</title><p>visible") == ("", "visible")
+
+
+def test_article_depth_and_optional_end_tags():
+    _, body = parse_article(
+        "<main>" + "<div>" * 40 + "<br/><img/></unknown></br>" + "</div>" * 40
+        + "<p>paragraph" * 40 + "<ul>" + "<li>item" * 40 + "</ul><p>last</main>"
+    )
+    assert body.count("paragraph") == 40
+    assert body.count("- item") == 40
+    assert body.endswith("last")
+
+
+def test_article_blocks_inside_wrappers():
+    _, body = parse_article(
+        "<main><table><tr><td><pre>code</pre></td></tr></table>"
+        "<figure><h2>Heading</h2></figure><details><ul><li>item</li>"
+        "<div>extra</div></ul></details><span><pre>more</pre></span></main>"
+    )
+    assert "```\ncode\n```" in body and "```\nmore\n```" in body
+    assert "## Heading" in body and "- item\n- extra" in body

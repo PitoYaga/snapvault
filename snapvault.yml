@@ -4,3 +4,4 @@ template: templates/default.md
 filename_pattern: "{id}.md"
 after_process: delete
 max_file_mb: 25
+embed_remote_images: false

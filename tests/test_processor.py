@@ -132,7 +132,7 @@ def test_obsidian_template(repo):
         "arac": "android", "ek_urller": ["attachments/a1b2c3d4/image.png"],
     }
     assert "## Neden" in note and "Remember this" in note
-    assert "## Dosyalar" in note and r"![image\.png]" in note
+    assert "## Dosyalar" in note and r"![image.png]" in note
 
 
 def test_default_template_with_yaml_special_characters(repo):
@@ -142,7 +142,7 @@ def test_default_template_with_yaml_special_characters(repo):
     metadata = yaml.safe_load(note.split("---", 2)[1])
     assert metadata["title"] == "Hello: world"
     assert metadata["source_type"] == "text"
-    assert r"# Hello\: world" in note
+    assert r"# Hello: world" in note
 
 
 def test_invalid_checksum(repo):
@@ -556,7 +556,7 @@ def test_one_invalid_capture_does_not_block_valid_one(repo):
 def test_missing_field_message(repo):
     folder = capture(repo, remove=("created_at",))
     assert process(repo) == 1
-    assert r"created\_at" in error_text(folder)
+    assert r"created_at" in error_text(folder)
 
 
 def test_oversized_manifest_rejected(repo):
@@ -606,7 +606,7 @@ def test_frontmatter_survives_special_unicode(repo):
     capture(repo, extra={"client": {"name": "T", "version": "1", "platform": platform}})
     assert process(repo) == 0
     note = (repo / "notes/a1b2c3d4.md").read_text()
-    assert yaml.safe_load(note.split("---", 2)[1])["platform"] == platform
+    assert yaml.safe_load(note.split("---", 2)[1])["platform"] == platform.replace("\x7f", "").replace("\x1b", "")
     assert "\x7f" not in note and "\x85" not in note
 
 
@@ -627,7 +627,7 @@ def test_user_and_extractor_text_cannot_inject_html_or_unsafe_links(repo):
     assert "javascript:" not in body and "data:text" not in body
     assert "&lt;script" in body
     assert r"\[x\]\(" in body and r"\[ref\]\:" in body
-    assert r"&lt;b&gt;x\.png" in body
+    assert r"&lt;b&gt;x.png" in body
     assert yaml.safe_load(note.split("---", 2)[1])["title"].startswith("<script>")
 
 
@@ -806,3 +806,31 @@ def test_rollback_continues_when_created_file_disappears(repo, monkeypatch):
     assert "original failure" in error_text(folder)
     assert not (repo / "notes/attachments/a1b2c3d4/two.png").exists()
     assert not list((repo / ".snapvault/processed").glob("*.pending"))
+
+
+@pytest.mark.parametrize("embed", [True, False])
+def test_remote_image_config(repo, embed):
+    capture(repo, extra={"kind": "url", "url": "https://example.org/story"}, remove=("text",))
+    (repo / "snapvault.yml").write_text(f"embed_remote_images: {str(embed).lower()}\n")
+    assert process(repo, http=FakeHTTP('<main><img src="/pixel" alt="picture"></main>')) == 0
+    output = (repo / "notes/a1b2c3d4.md").read_text()
+    expected = "![picture]" if embed else "[Image: picture]"
+    assert expected + "(<https://example.org/pixel>)" in output
+
+
+def test_processor_limits_title_metadata_and_total_output():
+    from snapvault.models import Note
+    from snapvault.processor import render
+    from snapvault.render import Paragraph, Text
+
+    note = Note("x" * 5000, [Paragraph([Text("&" * 190_000)]) for _ in range(12)],
+                {"value": "y" * 300_000})
+    capture_data = {"id": "a1b2c3d4", "created_at": "2026-01-01T00:00:00Z",
+                    "client": {"platform": "test"}}
+    template = "---\ntitle: {{title_yaml}}\nmetadata: {{metadata_yaml}}\n---\n{{body}}\n{{body}}"
+    output = render(template, capture_data, note, "article", [])
+    raw = yaml.safe_load(output.split("---", 2)[1])
+    assert raw["title"] == "x" * 300
+    assert raw["metadata"] == {"truncated": True}
+    assert len(output.encode("utf-8")) <= 4_000_000
+    assert "(Content truncated.)" in output

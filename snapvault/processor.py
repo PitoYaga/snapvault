@@ -17,7 +17,19 @@ import yaml
 
 from snapvault.extractors import extract
 from snapvault.models import Context
-from snapvault.render import Link, Paragraph, Text, attachment_link, one_line, render_blocks
+from snapvault.render import (
+    BLOCK_LIMIT,
+    OUTPUT_LIMIT,
+    TRUNCATED,
+    Link,
+    Paragraph,
+    Text,
+    attachment_link,
+    break_templates,
+    clean_text,
+    one_line,
+    render_blocks,
+)
 from snapvault.sanitize import yaml_value
 
 DEFAULTS = {
@@ -27,6 +39,7 @@ DEFAULTS = {
     "filename_pattern": "{id}.md",
     "after_process": "delete",
     "max_file_mb": 25,
+    "embed_remote_images": False,
 }
 
 MANIFEST_LIMIT = 1_000_000
@@ -182,21 +195,35 @@ def validate(folder, maximum):
     return capture
 
 
-def render(template, capture, note, source, links):
+def clean_metadata(value):
+    if isinstance(value, dict):
+        return {clean_metadata(str(key)): clean_metadata(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean_metadata(item) for item in value]
+    if isinstance(value, str):
+        return break_templates(clean_text(value))
+    return value
+
+
+def render(template, capture, note, source, links, embed_remote_images=False):
     url = capture.get("url", "")
     attachments = "\n".join(markdown_link for markdown_link, _ in links)
+    title = clean_text(note.title)[:300]
+    metadata = clean_metadata(note.metadata)
+    if len(yaml_value(metadata).encode("utf-8")) > BLOCK_LIMIT:
+        metadata = {"truncated": True}
     values = {
         "id": capture["id"],
-        "title": one_line(note.title),
+        "title": one_line(title),
         "created_at": capture["created_at"],
         "source_type": source,
         "platform": one_line(capture["client"]["platform"]),
         "url": render_blocks([Paragraph([Link(url, url)])]),
         "user_note": render_blocks([Paragraph([Text(capture.get("note", ""))])]),
-        "body": render_blocks(note.blocks),
+        "body": render_blocks(note.blocks, embed_remote_images),
         "attachment_urls": json.dumps([target for _, target in links]),
         "attachments": attachments,
-        "metadata": one_line(json.dumps(note.metadata, ensure_ascii=False, default=str)),
+        "metadata": one_line(json.dumps(metadata, ensure_ascii=False, default=str)),
     }
     values["source_section"] = f"## Source\n\n{values['url']}" if url else ""
     values["files_section"] = f"## Files\n\n{attachments}" if links else ""
@@ -204,15 +231,15 @@ def render(template, capture, note, source, links):
     values["obsidian_files_section"] = f"## Dosyalar\n\n{attachments}" if links else ""
     raw = dict(values)
     raw.update({
-        "title": note.title,
+        "title": title,
         "platform": capture["client"]["platform"],
         "url": url,
         "user_note": capture.get("note", ""),
         "body": values["body"],
         "attachment_urls": [target for _, target in links],
-        "metadata": note.metadata,
+        "metadata": metadata,
     })
-    values["obsidian_url_field"] = f"url: {yaml_value(url)}\n" if url else ""
+    values["obsidian_url_field"] = f"url: {yaml_value(clean_metadata(url))}\n" if url else ""
     values["obsidian_attachments_field"] = (
         f"ek_urller: {yaml_value(raw['attachment_urls'])}\n" if links else ""
     )
@@ -222,10 +249,23 @@ def render(template, capture, note, source, links):
     def replace(match):
         name = match[1]
         if name.endswith("_yaml"):
-            return yaml_value(raw[name[:-5]])
+            return yaml_value(clean_metadata(raw[name[:-5]]))
         return str(values[name])
 
-    return re.sub(r"\{\{(\w+)\}\}", replace, template)
+    output = re.sub(r"\{\{(\w+)\}\}", replace, template)
+    if len(output.encode("utf-8")) > OUTPUT_LIMIT:
+        # Repeat template substitution with a smaller body, preserving block boundaries.
+        values["body"] = raw["body"] = TRUNCATED
+        base = re.sub(r"\{\{(\w+)\}\}", replace, template)
+        remaining = OUTPUT_LIMIT - len(base.encode("utf-8"))
+        if remaining > len(TRUNCATED):
+            values["body"] = raw["body"] = render_blocks(
+                note.blocks, embed_remote_images, remaining
+            )
+            output = re.sub(r"\{\{(\w+)\}\}", replace, template)
+        if len(output.encode("utf-8")) > OUTPUT_LIMIT:
+            output = base if len(base.encode("utf-8")) <= OUTPUT_LIMIT else TRUNCATED
+    return output
 
 
 def _atomic(path, root, fill, exclusive=False):
@@ -294,6 +334,8 @@ def load_config(root):
         if not isinstance(loaded, dict):
             raise ValueError("snapvault.yml must contain a mapping")
         config.update(loaded)
+    if type(config["embed_remote_images"]) is not bool:
+        raise ValueError("Invalid embed_remote_images")
     if config["after_process"] not in {"delete", "move"}:
         raise ValueError("Invalid after_process")
     if not isinstance(config["filename_pattern"], str):
@@ -370,7 +412,8 @@ def commit(settings, folder, capture, note, source, marker):
         destination = inside(settings.attachments, Path(identifier) / name)
         url = quote(os.path.relpath(destination, target.parent), safe="/")
         links.append((attachment_link(name, url, item["mime"].startswith("image/")), url))
-    output = render(settings.template, capture, note, source, links)
+    output = render(settings.template, capture, note, source, links,
+                    settings.config["embed_remote_images"])
     if settings.dry_run:
         print(f"Would process {folder.name} -> {target.relative_to(root)}")
         return

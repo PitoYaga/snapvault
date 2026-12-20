@@ -1,11 +1,16 @@
 """Render typed content as CommonMark, with no raw Markdown escape hatch."""
 
-import string
+import re
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
 BLOCK_LIMIT = 200_000
 TOTAL_LIMIT = 2_000_000
+OUTPUT_LIMIT = 4_000_000
+LANGUAGES = {
+    "python", "js", "ts", "json", "yaml", "bash", "sh", "html", "css", "sql",
+    "kotlin", "swift", "go", "rust", "java", "c", "cpp", "text",
+}
 TRUNCATED = "\n\n(Content truncated.)"
 
 
@@ -69,37 +74,53 @@ class CodeBlock:
     lang: str = ""
 
 
+def clean_text(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+    return re.sub(r"[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]", "", text)
+
+
+def break_templates(text):
+    return re.sub(r"(?<=<)(?=%)|(?<=%)(?=>)|(?<={)(?={)|(?<=})(?=})", "\u200d", text)
+
+
 def escape_text(text):
-    """Escape punctuation and indentation, and emit controlled line breaks."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    """Escape syntax while retaining ordinary prose punctuation."""
+    lines = clean_text(text).split("\n")
     escaped = []
     for line in lines:
-        trailing = len(line.rstrip(" "))
-        prefix = len(line) - len(line.lstrip(" \t"))
-        chars = []
-        for index, char in enumerate(line):
-            if char in "<>&":
-                chars.append({"<": "&lt;", ">": "&gt;", "&": "&amp;"}[char])
-            elif char in string.punctuation:
-                chars.append("\\" + char)
-            elif char == "\t" or (char == " " and (index < prefix or index >= trailing)):
-                chars.append(f"&#{ord(char)};")
-            elif ord(char) < 32 or ord(char) == 127:
-                chars.append("\ufffd")
-            else:
-                chars.append(char)
-        escaped.append("".join(chars))
-    return "  \n".join(escaped)
+        if line.startswith("    "):
+            line = line.lstrip()
+        if len(lines) > 1:
+            line = line.rstrip()
+        line = line.replace("\\", "\\\\")
+        line = line.replace("&", "&amp;")
+        if "<" in line:
+            line = line.replace(">", "&gt;")
+        else:
+            line = re.sub(r"^( {0,3})>", r"\1&gt;", line)
+        line = line.replace("<", "&lt;")
+        line = re.sub(r"([\[\]`$|])", r"\\\1", line)
+        line = re.sub(r"(?<!\s)\*|\*(?!\s)", r"\\*", line)
+        line = re.sub(r"(?<!\w)_(?=\S)|(?<=\S)_(?!\w)|_(?=_)", r"\\_", line)
+        line = re.sub(r"%(?=%)|(?<=%)%|~(?=~)|(?<=~)~|=(?==)|(?<==)=", r"\\\g<0>", line)
+        line = re.sub(r"(?<!\w)#(?=\w)|\^(?=[\w-]+\s*$)|!(?=\\\[)", r"\\\g<0>", line)
+        line = re.sub(r"(?i)(javascript|data):", r"\1\\:", line)
+        line = re.sub(r"(?<=\\\])([(:])", r"\\\1", line)
+        line = re.sub(r"^( {0,3})(#(?=\s|$)|[+*-](?=\s|$)|-(?=-)|=(?=\s|$)|_(?=\s|$)"
+                      r"|[0-9]{1,9}[.)](?=\s|$))",
+                      lambda m: m[1] + m[2][:-1] + "\\" + m[2][-1], line)
+        escaped.append(line)
+    return break_templates("  \n".join(escaped))
 
 
 def one_line(text):
-    return escape_text(" ".join(text[:BLOCK_LIMIT].split()))
+    return escape_text(" ".join(clean_text(text[:BLOCK_LIMIT]).split()))
 
 
 def safe_url(url):
     if not url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
         return None
-    if "\\" in url:
+    if "\\" in url or clean_text(url) != url:
         return None
     try:
         parts = urlsplit(url)
@@ -111,7 +132,8 @@ def safe_url(url):
             return None
     except ValueError:
         return None
-    return quote(url, safe=":/?#[]@!$&'()*+,;=%").replace("&", "&amp;")
+    url = re.sub(r"%(?![0-9a-fA-F]{2})", "%25", url)
+    return quote(url, safe=":/?#@!'()*+,;=%")
 
 
 def attachment_link(label, target, image=False):
@@ -120,7 +142,9 @@ def attachment_link(label, target, image=False):
 
 
 class Renderer:
-    def __init__(self):
+    def __init__(self, embed_remote_images=False, output_limit=OUTPUT_LIMIT):
+        self.embed_remote_images = embed_remote_images
+        self.output_limit = output_limit
         self.remaining = TOTAL_LIMIT
         self.truncated = False
 
@@ -140,27 +164,48 @@ class Renderer:
             self.truncated = True
             return ""
         parts = []
+        pending = []
+
+        def flush(before_link=False):
+            if pending:
+                text = escape_text("".join(pending))
+                if before_link and text.endswith("!"):
+                    text = text[:-1] + r"\!"
+                parts.append(text)
+                pending.clear()
+
         for node in nodes:
             if self.remaining <= 0:
                 self.truncated = True
                 break
             self.remaining -= 1
             if isinstance(node, Text):
-                parts.append(escape_text(self.take(node.text)))
-            elif isinstance(node, (Link, Image)):
+                pending.append(self.take(node.text))
+                continue
+            flush(isinstance(node, (Link, Image)))
+            if isinstance(node, (Link, Image)):
                 label = one_line(self.take(node.text if isinstance(node, Link) else node.alt))
                 url = self.take(node.url)
                 destination = safe_url(url) if url == node.url else None
-                prefix = "!" if isinstance(node, Image) else ""
+                if isinstance(node, Image):
+                    if not url.strip():
+                        continue
+                    if not self.embed_remote_images:
+                        label = "Image: " + (label or one_line(url))
+                    prefix = "!" if self.embed_remote_images else ""
+                else:
+                    label = label or one_line(url)
+                    prefix = ""
                 parts.append(f"{prefix}[{label}](<{destination}>)" if destination else label)
             elif isinstance(node, LineBreak):
                 parts.append("  \n")
             elif isinstance(node, (Emphasis, Strong)):
                 marker = "**" if isinstance(node, Strong) else "*"
-                inner = self.inlines(node.inlines, depth + 1)
+                inner = self.inlines(node.inlines, depth + 1).strip()
                 parts.append(marker + inner + marker if inner else "")
             else:
                 raise TypeError("Invalid inline content")
+        flush()
         return "".join(parts)
 
     def blocks(self, nodes, depth=0):
@@ -168,6 +213,7 @@ class Renderer:
             self.truncated = True
             return ""
         parts = []
+        size = 0
         for node in nodes:
             if self.remaining <= 0:
                 self.truncated = True
@@ -177,19 +223,19 @@ class Renderer:
                 available = self.remaining
                 self.remaining = min(available, BLOCK_LIMIT)
                 block_budget = self.remaining
-                content = self.inlines(node.inlines, depth + 1)
+                content = self.inlines(node.inlines, depth + 1).strip()
                 self.remaining = available - (block_budget - self.remaining)
                 if isinstance(node, Heading):
                     content = "#" * min(6, max(1, node.level)) + " " + content.replace("\n", " ")
             elif isinstance(node, CodeBlock):
-                code = self.take(node.text).replace("\r\n", "\n").replace("\r", "\n")
+                code = break_templates(clean_text(self.take(node.text)))
                 longest = run = 0
                 for char in code:
                     run = run + 1 if char == "`" else 0
                     longest = max(longest, run)
                 fence = "`" * max(3, longest + 1)
                 lang = self.take(node.lang)
-                if not lang.isascii() or not all(c.isalnum() or c in "_+-" for c in lang):
+                if lang not in LANGUAGES:
                     lang = ""
                 content = f"{fence}{lang}\n{code}\n{fence}"
             elif isinstance(node, Quote):
@@ -208,11 +254,15 @@ class Renderer:
                 content = "\n".join(items)
             else:
                 raise TypeError("Invalid block content")
+            size += len(content.encode("utf-8")) + 2
+            if size > self.output_limit - len(TRUNCATED):
+                self.truncated = True
+                break
             parts.append(content)
         return "\n\n".join(parts)
 
 
-def render_blocks(blocks):
-    renderer = Renderer()
+def render_blocks(blocks, embed_remote_images=False, output_limit=OUTPUT_LIMIT):
+    renderer = Renderer(embed_remote_images, output_limit)
     result = renderer.blocks(blocks)
     return result + (TRUNCATED if renderer.truncated else "")
