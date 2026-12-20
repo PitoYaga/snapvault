@@ -31,7 +31,7 @@ DEFAULTS = {
 MANIFEST_LIMIT = 1_000_000
 RESERVED_NAMES = {"capture.json", "ready", "error.md"}
 FORBIDDEN_NAME = re.compile(r"[/\\\x00-\x1f\x7f]")
-URL_PATTERN = re.compile(r"https?://\S+")
+URL_PATTERN = re.compile(r"https?://(?:[^\s/?#@]+@)?(?:\[[0-9a-fA-F:.]+\]|[^\s/?#:@\[\]]+)(?::[0-9]+)?(?:[/?#]\S*)?")
 PROTECTED_DIRS = {".git", ".github", ".snapvault", "inbox", "processed"}
 SLUG_BYTES = 80
 NAME_BYTES = 255
@@ -69,7 +69,16 @@ def make_dirs(root, path):
 def open_regular(path):
     """Open an existing regular file for reading without following symlinks."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        absolute = Path(path).absolute()
+        with contextlib.ExitStack() as stack:
+            directory = os.open(absolute.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory)
+            for part in absolute.parts[1:-1]:
+                directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                    dir_fd=directory)
+                stack.callback(os.close, directory)
+            fd = os.open(absolute.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=directory)
     except OSError as exc:
         raise ValueError(f"Missing or unsafe file: {Path(path).name}") from exc
     try:
@@ -246,7 +255,7 @@ def copy_regular(source, destination, root):
     def fill(stream):
         with open_regular(source) as handle:
             shutil.copyfileobj(handle, stream)
-    _atomic(destination, root, fill)
+    _atomic(destination, root, fill, exclusive=True)
 
 
 def cleanup(root, folder, mode):
@@ -273,6 +282,7 @@ class Settings:
     maximum: int
     dry_run: bool
     http: Any
+    changes: set
 
 
 def load_config(root):
@@ -291,6 +301,7 @@ def load_config(root):
         relative = inside(root, config[key]).relative_to(root)
         if relative.parts[0] in PROTECTED_DIRS:
             raise ValueError(f"{key} must not be inside {relative.parts[0]}")
+        config[key] = str(relative)
     return config
 
 
@@ -303,7 +314,8 @@ def output_paths(root):
 
 def read_pending(path, settings):
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        with open_regular(path) as stream:
+            record = json.load(stream)
         note = record["note"]
         digest = record.get("sha256")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -311,7 +323,14 @@ def read_pending(path, settings):
     target = inside(settings.root, note)
     if not target.is_relative_to(settings.notes):
         raise ValueError("Pending record points outside the notes directory")
-    return target, digest
+    files = record.get("files")
+    if files is not None and (
+        not isinstance(files, dict) or files.get(note) != digest
+        or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+               for value in files.values())
+    ):
+        raise ValueError("Invalid pending output hashes")
+    return target, digest, files
 
 
 def file_digest(path):
@@ -333,9 +352,10 @@ def commit(settings, folder, capture, note, source, marker):
         raise ValueError("filename_pattern must produce a Markdown file")
     pending = marker.with_suffix(".pending")
     owned = False
+    previous = None
     had_pending = os.path.lexists(pending)
     if had_pending:
-        target, recorded = read_pending(pending, settings)
+        target, recorded, previous = read_pending(pending, settings)
         if os.path.lexists(target):
             if recorded is None or file_digest(target) != recorded:
                 raise ValueError("Note exists but is not owned by this capture")
@@ -362,41 +382,71 @@ def commit(settings, folder, capture, note, source, marker):
     if settings.dry_run:
         print(f"Would process {folder.name} -> {target.relative_to(root)}")
         return
+    entries = {str(target.relative_to(root)): (
+        recorded if owned else hashlib.sha256(output.encode("utf-8")).hexdigest()
+    )}
+    copies = []
+    for item in capture["files"]:
+        destination = inside(settings.attachments, Path(identifier) / item["name"])
+        relative = str(destination.relative_to(root))
+        entries[relative] = item["sha256"]
+        copies.append((folder / item["name"], destination))
+        if os.path.lexists(destination) and (
+            previous is None or previous.get(relative) != file_digest(destination)
+        ):
+            raise ValueError("Attachment exists but is not owned by this capture")
+    if previous is not None and any(
+        key != str(target.relative_to(root)) and entries.get(key) != digest
+        for key, digest in previous.items()
+    ):
+        raise ValueError("Pending record does not match capture outputs")
     record = json.dumps({
         "note": str(target.relative_to(root)),
-        "sha256": hashlib.sha256(output.encode("utf-8")).hexdigest(),
+        "sha256": entries[str(target.relative_to(root))],
+        "files": entries,
     })
-    created, wrote_note, committed = [], False, False
+    created = []
     try:
         make_dirs(root, marker.parent)
         atomic_write(pending, record, root)
-        for item in capture["files"]:
-            destination = inside(settings.attachments, Path(identifier) / item["name"])
-            make_dirs(root, destination.parent)
-            created.append(destination)
-            copy_regular(folder / item["name"], destination, root)
+        for source_file, destination in copies:
+            if not os.path.lexists(destination):
+                make_dirs(root, destination.parent)
+                copy_regular(source_file, destination, root)
+                created.append(destination)
         if not owned:
             make_dirs(root, target.parent)
             atomic_write(target, output, root, exclusive=True)
-            wrote_note = True
+            created.append(target)
         os.replace(pending, marker)
-        committed = True
+    except BaseException:
+        for path in created:
+            if file_digest(path) == entries[str(path.relative_to(root))]:
+                path.unlink()
+        if not had_pending:
+            pending.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            (settings.attachments / identifier).rmdir()
+        raise
+    settings.changes.update(created)
+    settings.changes.add(marker)
+    if had_pending:
+        settings.changes.add(pending)
+
+
+def cleanup_capture(settings, folder):
+    files = [path for path in folder.rglob("*") if path.is_file() or path.is_symlink()]
+    destination = settings.root / "processed" / folder.name
+    moving = settings.config["after_process"] == "move" and not destination.exists()
+    try:
+        cleanup(settings.root, folder, settings.config["after_process"])
     finally:
-        if not committed:
-            # A reservation left by an earlier crash is kept so the retry can recover it.
-            rollback(settings, identifier, created, target if wrote_note else None,
-                     None if had_pending else pending)
-
-
-def rollback(settings, identifier, created, note, pending):
-    """Undo a half-finished capture so the next run starts clean."""
-    for path in [*created, *([note] if note else []), *([pending] if pending else [])]:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as exc:
-            print(f"Could not remove {path.name} during rollback: {exc}")
-    with contextlib.suppress(OSError):
-        (settings.attachments / identifier).rmdir()
+        settings.changes.update(path for path in files if not os.path.lexists(path))
+        if moving:
+            settings.changes.update(
+                destination / path.relative_to(folder) for path in files
+                if os.path.lexists(destination / path.relative_to(folder))
+            )
 
 
 def handle(settings, folder):
@@ -405,7 +455,7 @@ def handle(settings, folder):
     marker = inside(settings.root, Path(".snapvault/processed") / f"{identifier}.json")
     if os.path.lexists(marker):
         if not settings.dry_run:
-            cleanup(settings.root, folder, settings.config["after_process"])
+            cleanup_capture(settings, folder)
         return
     ctx = Context(folder) if settings.http is None else Context(folder, settings.http)
     note, source = extract(capture, ctx)
@@ -414,7 +464,7 @@ def handle(settings, folder):
     commit(settings, folder, capture, note, source, marker)
     if settings.dry_run:
         return
-    cleanup(settings.root, folder, settings.config["after_process"])
+    cleanup_capture(settings, folder)
     print(f"Processed {folder.name}")
 
 
@@ -433,14 +483,14 @@ def report_error(root, folder, message):
         print(f"Could not write ERROR.md for {folder.name}: {exc}")
 
 
-def process(root, dry_run=False, http=None):
+def process(root, dry_run=False, http=None, changes=None):
     root = Path(root).resolve()
     config = load_config(root)
     template = inside(root, config["template"]).read_text(encoding="utf-8")
     settings = Settings(
         root, config, template, inside(root, config["notes_dir"]),
         inside(root, config["attachments_dir"]), parse_limit(config["max_file_mb"]),
-        dry_run, http,
+        dry_run, http, set() if changes is None else changes,
     )
     inbox = root / "inbox"
     if inbox.is_symlink() or (inbox.exists() and not inbox.is_dir()):
@@ -464,4 +514,6 @@ def process(root, dry_run=False, http=None):
             print(f"Failed {folder.name}: {message}")
             if not dry_run:
                 report_error(root, folder, message)
+                if (folder / "ERROR.md").is_file():
+                    settings.changes.add(folder / "ERROR.md")
     return failures

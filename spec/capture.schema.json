@@ -17,7 +17,7 @@
       }
     },
     "kind": {"enum": ["url", "text", "file"]},
-    "url": {"type": "string", "format": "uri", "pattern": "^https?://[^\\s]+$"},
+    "url": {"type": "string", "format": "uri", "pattern": "^https?://(?:[^\\s/?#@]+@)?(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#:@\\[\\]]+)(?::[0-9]+)?(?:[/?#]\\S*)?$(?![\\s\\S])"},
     "text": {"type": "string"},
     "note": {"type": "string"},
     "source_app": {"type": "string"},

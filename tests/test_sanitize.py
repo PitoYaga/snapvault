@@ -1,7 +1,7 @@
 import pytest
 import yaml
 
-from snapvault.sanitize import clean_links, escape_html, markdown, one_line, yaml_value
+from snapvault.sanitize import escape_html, markdown, one_line, yaml_value
 
 
 def roundtrip(value):
@@ -61,10 +61,11 @@ def test_escape_html(source, expected):
     "[a](&#106;avascript:x)", "[a](&Tab;javascript:x)", "![i](data:text/html;base64,AA)",
     "[a](<javascript:alert(1)>)", "[a](vbscript:x)", "[a](file:///etc/passwd)",
     "[a](javascript:alert(1) \"title\")", "[r]\n\n[r]: javascript:alert(1)",
-    "[r]: <data:text/html,x>", "[a](\x01javascript:x)",
+    "[r]: <data:text/html,x>", "[r]:\n  javascript:x", r"[a](javascript\:x)",
+    "[a](tel:+123)", "[a](\x01javascript:x)",
 ])
 def test_unsafe_link_schemes_are_removed(link):
-    cleaned = clean_links(link).lower()
+    cleaned = markdown(link).lower()
     assert "javascript" not in cleaned and "data:" not in cleaned
     assert "vbscript" not in cleaned and "file:" not in cleaned
     assert "#" in cleaned
@@ -72,13 +73,30 @@ def test_unsafe_link_schemes_are_removed(link):
 
 @pytest.mark.parametrize("link", [
     "[a](https://example.org/x?y=(1))", "[a](http://example.org)", "[a](mailto:x@example.org)",
-    "[a](tel:+123)", "[a](relative/path.md)", "[a](#anchor)", "[a](../up.md)",
+    "[a](relative/path.md)", "[a](#anchor)", "[a](../up.md)",
     "![i](attachments/a1b2c3d4/image.png)",
 ])
 def test_safe_links_are_kept(link):
-    assert clean_links(link) == link
+    assert markdown(link) == link
 
 
 def test_markdown_and_one_line_combine_both_rules():
     assert markdown("<b>[a](javascript:x)</b>") == "&lt;b>[a](#)&lt;/b>"
     assert one_line("line one\n\n  line <i>two</i>\t[x](data:y)") == "line one line &lt;i>two&lt;/i> [x](#)"
+
+
+@pytest.mark.parametrize("source", [
+    "```python\nif a < b: print('<tag>')\n```",
+    "`<tag>`", "<https://example.org>", "[a](<https://example.org>)", "&lt;b&gt;",
+])
+def test_markdown_syntax_preserved(source):
+    assert markdown(source) == source
+
+
+def test_invalid_link_syntax_cannot_preserve_raw_html():
+    assert "<img" not in markdown("x](<img src=x onerror=alert(1)>)")
+    assert "<img" not in markdown(r"\`<img src=x onerror=alert(1)>`")
+
+
+def test_unsafe_autolink_is_escaped():
+    assert markdown("<javascript:x@y>") == "&lt;javascript:x@y>"

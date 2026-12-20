@@ -1,6 +1,8 @@
 import ipaddress
 import json
+import queue
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +52,15 @@ def _blocked(address):
             return _blocked(address.ipv4_mapped)
         if address.sixtofour is not None:
             return _blocked(address.sixtofour)
+        if address.teredo is not None:
+            return any(_blocked(ip) for ip in address.teredo)
+        if address in ipaddress.ip_network("64:ff9b::/96") or int(address) >> 32 == 0:
+            return _blocked(ipaddress.IPv4Address(int(address) & 0xffffffff))
+        if address in ipaddress.ip_network("64:ff9b:1::/48"):
+            # RFC 6052 /48 embedding straddles the reserved u octet.
+            value = int(address)
+            embedded = ((value >> 64) & 0xffff) << 16 | ((value >> 40) & 0xffff)
+            return _blocked(ipaddress.IPv4Address(embedded))
     return (
         address.is_private or address.is_loopback or address.is_link_local
         or address.is_multicast or address.is_reserved or address.is_unspecified
@@ -78,12 +89,67 @@ def check_public_url(url, resolver=None):
             infos = resolver(host, port, type=socket.SOCK_STREAM)
         except OSError as exc:
             raise FetchError(f"Cannot resolve host: {host}") from exc
-        addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
+        try:
+            addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
+        except ValueError as exc:
+            raise FetchError("Invalid DNS address") from exc
         if not addresses:
             raise FetchError(f"Cannot resolve host: {host}")
     for address in addresses:
         if _blocked(address):
             raise FetchError("Refusing to fetch a non-public address")
+    return addresses
+
+
+def bounded(call, timeout):
+    if timeout <= 0:
+        raise FetchError("Total time limit exceeded")
+    result = queue.Queue(maxsize=1)
+
+    def work():
+        try:
+            result.put((True, call()))
+        except BaseException as exc:  # noqa: BLE001 - forward worker exceptions
+            result.put((False, exc))
+
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        ok, value = result.get(timeout=timeout)
+    except queue.Empty:
+        raise FetchError("Total time limit exceeded") from None
+    if not ok:
+        raise value
+    return value
+
+
+class PinnedAdapter(requests.adapters.HTTPAdapter):
+    def __init__(self, hostname):
+        self.hostname = hostname
+        super().__init__(max_retries=0)
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs.update(assert_hostname=self.hostname, server_hostname=self.hostname)
+        super().init_poolmanager(*args, **kwargs)
+
+
+def pinned_get(session, url, address, params, timeout, **kwargs):
+    parts = urlsplit(url)
+    host = parts.hostname
+    literal = f"[{address}]" if address.version == 6 else str(address)
+    if parts.port is not None:
+        literal += f":{parts.port}"
+    pinned = parts._replace(netloc=literal).geturl()
+    request = requests.Request("GET", pinned, params=params, **kwargs)
+    prepared = session.prepare_request(request)
+    prepared.headers["Host"] = parts.netloc
+    adapter = PinnedAdapter(host) if parts.scheme == "https" else requests.adapters.HTTPAdapter()
+    try:
+        response = adapter.send(prepared, stream=True, timeout=timeout, proxies={})
+    except BaseException:
+        adapter.close()
+        raise
+    return response, adapter
+
 
 
 @dataclass
@@ -100,7 +166,7 @@ class Context:
         if self.http is None:
             # Real network access: ignore proxy variables and always resolve hosts
             # ourselves so every hop can be checked against public address rules.
-            # A DNS answer could still change between this check and the connection.
+
             self.http = requests.Session()
             self.http.trust_env = False
             if self.resolver is None:
@@ -108,17 +174,28 @@ class Context:
 
     def get(self, url, **kwargs):
         """Fetch a public URL with redirect, size and total time limits."""
+        if isinstance(self.http, requests.Session):
+            return bounded(lambda: self._get(url, **kwargs), self.total_timeout)
+        return self._get(url, **kwargs)
+
+    def _get(self, url, **kwargs):
         deadline = self.clock() + self.total_timeout
         params = kwargs.pop("params", None)
         for _ in range(self.max_redirects + 1):
-            check_public_url(url, self.resolver)
+            addresses = check_public_url(url, self.resolver) if self.resolver is None else bounded(
+                lambda url=url: check_public_url(url, self.resolver), deadline - self.clock()
+            )
             remaining = deadline - self.clock()
             if remaining <= 0:
                 raise FetchError("Total time limit exceeded")
-            response = self.http.get(
-                url, params=params, timeout=(min(5, remaining), min(10, remaining)),
-                stream=True, allow_redirects=False, **kwargs
-            )
+            timeout = (min(5, remaining), min(10, remaining))
+            adapter = None
+            if isinstance(self.http, requests.Session):
+                response, adapter = pinned_get(self.http, url, addresses[0], params, timeout,
+                                               **kwargs)
+            else:
+                response = self.http.get(url, params=params, timeout=timeout,
+                                         stream=True, allow_redirects=False, **kwargs)
             try:
                 headers = getattr(response, "headers", None) or {}
                 if getattr(response, "status_code", 200) in REDIRECT_CODES:
@@ -133,6 +210,8 @@ class Context:
                 close = getattr(response, "close", None)
                 if close:
                     close()
+                if adapter is not None:
+                    adapter.close()
         raise FetchError("Too many redirects")
 
     def _read(self, response, headers, url, deadline):

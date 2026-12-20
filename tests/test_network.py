@@ -60,7 +60,8 @@ def redirect(location):
     "http://172.16.0.1/", "http://192.168.1.1/", "http://169.254.169.254/latest/meta-data",
     "http://0.0.0.0/", "http://224.0.0.1/", "http://240.0.0.1/", "http://100.64.0.1/",
     "http://[::ffff:127.0.0.1]/", "http://[fe80::1]/", "http://[fc00::1]/", "http://[ff02::1]/",
-    "http://[2002:7f00:1::]/", "http://user:pass@93.184.216.34/", "http://93.184.216.34:99999/",
+    "http://[2002:7f00:1::]/", "http://[64:ff9b::7f00:1]/",
+    "http://[64:ff9b:1:7f00:0:100::]/", "http://[::127.0.0.1]/", "http://user:pass@93.184.216.34/", "http://93.184.216.34:99999/",
 ])
 def test_unsafe_urls_are_refused(url):
     with pytest.raises(FetchError):
@@ -92,7 +93,7 @@ def test_dns_answers_are_checked():
         "decimal.example": ["2130706433"],
     })
     check_public_url("https://good.example/", resolver)
-    for host in ("internal.example", "mixed.example", "empty.example", "missing.example"):
+    for host in ("internal.example", "mixed.example", "empty.example", "missing.example", "decimal.example"):
         with pytest.raises(FetchError):
             check_public_url(f"https://{host}/", resolver)
 
@@ -314,3 +315,25 @@ def test_article_decodes_character_references_as_text(tmp_path):
     assert name == "article"
     assert "<script>alert(1)</script> ok" in note.body_markdown
     assert "hidden" not in note.body_markdown
+
+
+def test_real_adapter_pins_address_and_does_not_read_redirect(tmp_path, monkeypatch):
+    calls = []
+
+    class UnreadableRedirect(Resp):
+        def iter_content(self, chunk_size=1):
+            pytest.fail("Redirect body must not be consumed")
+
+    first = UnreadableRedirect(302, {"Location": "https://other.example/next"})
+
+    def send(adapter, request, **kwargs):
+        calls.append((adapter.hostname, request.url, request.headers["Host"], kwargs))
+        return first if len(calls) == 1 else Resp(chunks=(b"ok",))
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    resolver = resolver_for({"example.org": ["93.184.216.34"],
+                             "other.example": ["8.8.8.8"]})
+    assert Context(tmp_path, resolver=resolver).get("https://example.org/").text == "ok"
+    assert first.closed
+    assert calls[0][:3] == ("example.org", "https://93.184.216.34/", "example.org")
+    assert calls[1][:3] == ("other.example", "https://8.8.8.8/next", "other.example")

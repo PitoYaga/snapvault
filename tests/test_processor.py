@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from jsonschema import Draft202012Validator
 
 from snapvault import processor
 from snapvault.processor import output_paths, process, valid_name, validate
@@ -423,13 +424,15 @@ def test_recovery_from_crash_keeps_owned_note(repo):
     folder = capture(repo, attachment=True)
     notes = repo / "notes"
     (notes / "attachments/a1b2c3d4").mkdir(parents=True)
-    (notes / "attachments/a1b2c3d4/image.png").write_bytes(b"par")
+    (notes / "attachments/a1b2c3d4/image.png").write_bytes(DATA)
     existing = "previously written note\n"
     (notes / "custom.md").write_text(existing)
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
     (state / "a1b2c3d4.pending").write_text(json.dumps({
         "note": "notes/custom.md", "sha256": hashlib.sha256(existing.encode()).hexdigest(),
+        "files": {"notes/custom.md": hashlib.sha256(existing.encode()).hexdigest(),
+                  "notes/attachments/a1b2c3d4/image.png": hashlib.sha256(DATA).hexdigest()},
     }))
     assert process(repo) == 0
     assert (notes / "custom.md").read_text() == existing
@@ -622,7 +625,7 @@ def test_user_and_extractor_text_cannot_inject_html_or_unsafe_links(repo):
     body = body_of(note).lower()
     assert "<script" not in body and "<img" not in body and "<b>" not in body
     assert "javascript:" not in body and "data:text" not in body
-    assert "&amp;lt;script" in body
+    assert "&lt;script" in body
     assert "[x](#)" in body and "[ref]: #" in body
     assert "&lt;b>x.png" in body
     assert yaml.safe_load(note.split("---", 2)[1])["title"].startswith("<script>")
@@ -683,11 +686,10 @@ def test_url_rules_match_schema(repo, url):
         accepted = True
     except ValueError:
         accepted = False
-    schema_ok = schema_matches(SCHEMA["properties"]["url"]["pattern"], url)
-    # The processor additionally insists on a host, so it may only be stricter.
-    assert accepted <= schema_ok
-    if url != "https:///x" and url != "https://":
-        assert accepted == schema_ok
+    schema_ok = Draft202012Validator(SCHEMA).is_valid(
+        json.loads((folder / "capture.json").read_text())
+    )
+    assert accepted == schema_ok
 
 
 @pytest.mark.parametrize("name", [
@@ -758,3 +760,37 @@ def test_output_paths_follow_configuration(repo):
     (repo / "snapvault.yml").write_text("notes_dir: .github/workflows\n")
     with pytest.raises(ValueError, match="must not be inside"):
         output_paths(repo)
+
+
+def test_schema_examples(repo):
+    Draft202012Validator.check_schema(SCHEMA)
+    validator = Draft202012Validator(SCHEMA)
+    example = (ROOT / "SPEC.md").read_text().split("```json\n")[1].split("```")[0]
+    validator.validate(json.loads(example))
+    for kwargs in ({}, {"attachment": True}, {"extra": {"kind": "url",
+                                                         "url": "https://example.org"}}):
+        folder = capture(repo, **kwargs)
+        validator.validate(json.loads((folder / "capture.json").read_text()))
+        shutil.rmtree(folder)
+
+
+def test_existing_attachment_survives_failure(repo):
+    folder = capture(repo, attachment=True)
+    target = repo / "notes/attachments/a1b2c3d4/image.png"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"foreign")
+    assert process(repo) == 1
+    assert target.read_bytes() == b"foreign"
+    assert folder.exists()
+
+
+def test_pending_symlink_rejected(repo, outside):
+    folder = capture(repo)
+    record = outside / "record"
+    record.write_text('{"note":"notes/chosen.md"}')
+    pending = repo / ".snapvault/processed/a1b2c3d4.pending"
+    pending.parent.mkdir(parents=True)
+    pending.symlink_to(record)
+    assert process(repo) == 1
+    assert folder.exists()
+    assert pending.is_symlink()
