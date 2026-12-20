@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -26,16 +27,58 @@ jobs:
       - name: Process inbox and publish results
         shell: bash
         run: |
+          set -u
+          branch="${GITHUB_REF_NAME}"
           status=0
-          python -m snapvault process || status=$?
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if ! git diff --cached --quiet; then
+
+          # Stage only what processing may change (never `git add -A` everything).
+          commit_results() {
+            mapfile -t paths < <(python -m snapvault paths)
+            if [ "${#paths[@]}" -eq 0 ]; then
+              echo "Could not determine output paths" >&2
+              return 2
+            fi
+            git ls-files -z --modified --others --deleted --exclude-standard -- "${paths[@]}" \
+              | xargs -0 -r git add -A --
+            if git diff --cached --quiet; then
+              return 1
+            fi
             git commit -m "Process captures"
-            for attempt in 1 2 3; do
-              git pull --rebase && git push && break
-              if [ "$attempt" = 3 ]; then exit 1; fi
-            done
+          }
+
+          python -m snapvault process || status=$?
+          commit_results
+          result=$?
+          if [ "$result" = 2 ]; then exit 1; fi
+          if [ "$result" = 1 ]; then exit "$status"; fi
+
+          pushed=0
+          for attempt in 1 2 3; do
+            git fetch origin "$branch"
+            if git rebase "origin/$branch"; then
+              if git push origin "HEAD:refs/heads/$branch"; then
+                pushed=1
+                break
+              fi
+            else
+              # Conflict: drop our commit and process again on top of the new HEAD.
+              git rebase --abort
+              git reset --hard "origin/$branch"
+              status=0
+              python -m snapvault process || status=$?
+              commit_results
+              result=$?
+              if [ "$result" = 2 ]; then exit 1; fi
+              if [ "$result" = 1 ]; then
+                pushed=1
+                break
+              fi
+            fi
+          done
+          if [ "$pushed" != 1 ]; then
+            echo "Could not publish results after 3 attempts" >&2
+            exit 1
           fi
           exit "$status"

@@ -17,17 +17,18 @@
       }
     },
     "kind": {"enum": ["url", "text", "file"]},
-    "url": {"type": "string", "format": "uri", "pattern": "^https?://"},
+    "url": {"type": "string", "format": "uri", "pattern": "^https?://[^\\s]+$"},
     "text": {"type": "string"},
     "note": {"type": "string"},
     "source_app": {"type": "string"},
     "files": {
       "type": "array",
+      "$comment": "Attachment names must also be unique within a capture (compared case-insensitively). JSON Schema cannot express uniqueness by a property, so processors enforce it as additional validation. Reserved names are matched case-insensitively and names must be at most 255 UTF-8 bytes; processors enforce this too.",
       "items": {
         "type": "object",
         "required": ["name", "mime", "size", "sha256"],
         "properties": {
-          "name": {"type": "string", "minLength": 1, "pattern": "^[^/\\\\]+$", "not": {"enum": [".", "..", "READY", "capture.json", "ERROR.md"]}},
+          "name": {"type": "string", "minLength": 1, "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$", "not": {"enum": [".", "..", "READY", "capture.json", "ERROR.md"]}},
           "mime": {"type": "string", "minLength": 1},
           "size": {"type": "integer", "minimum": 0},
           "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}

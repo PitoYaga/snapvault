@@ -38,6 +38,11 @@ require text, and file captures require at least one attachment. The optional
 note is the user's reason for capturing. Optional source_app identifies the
 sharing application. Optional fields are strings when present.
 
+Symbolic links are never followed: a symlinked inbox, capture directory,
+manifest, READY or attachment is rejected. Names must not contain control
+characters, must be at most 255 UTF-8 bytes and are unique ignoring case; this
+uniqueness is extra validation that the JSON Schema cannot express.
+
 Each files entry contains name (unique basename in the capture directory),
 mime (nonempty MIME type), size (byte count), sha256 (lowercase hexadecimal
 SHA-256 of the exact bytes). Names must avoid directory separators and the

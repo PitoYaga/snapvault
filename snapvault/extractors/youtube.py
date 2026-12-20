@@ -13,13 +13,16 @@ def matches(capture):
 
 def extract(capture, ctx):
     url = capture["url"]
+    title, channel = url, ""
     try:
         data = ctx.get("https://www.youtube.com/oembed", params={
             "url": url, "format": "json"
         }).json()
-        title = data["title"]
-        channel = data.get("author_name", "")
+        if isinstance(data, dict) and isinstance(data.get("title"), str) and data["title"].strip():
+            title = data["title"]
+            author = data.get("author_name", "")
+            channel = author if isinstance(author, str) else ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        title, channel = url, ""
+        pass
     body = f"Channel: {channel}\n\nTranscript unavailable." if channel else "Transcript unavailable."
     return Note(title, body, {"channel": channel})

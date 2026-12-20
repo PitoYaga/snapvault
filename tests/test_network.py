@@ -1,0 +1,316 @@
+import json
+import socket
+
+import pytest
+import requests
+
+from snapvault.extractors import extract
+from snapvault.models import Context, FetchError, check_public_url
+
+
+class Resp:
+    def __init__(self, status=200, headers=None, chunks=(b"{}",)):
+        self.status_code = status
+        self.headers = headers or {}
+        self.chunks = chunks
+        self.closed = False
+
+    def iter_content(self, chunk_size=1):
+        yield from self.chunks
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
+
+    def close(self):
+        self.closed = True
+
+
+class Script:
+    """Fake HTTP client that serves queued responses and records requests."""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class Clock:
+    def __init__(self, step):
+        self.now, self.step = -step, step
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
+
+
+def redirect(location):
+    return Resp(302, {"Location": location})
+
+
+@pytest.mark.parametrize("url", [
+    "file:///etc/passwd", "ftp://example.org/", "gopher://example.org/", "javascript:alert(1)",
+    "http://", "http://127.0.0.1/", "http://127.1.2.3:8080/", "http://[::1]/", "http://10.0.0.1/",
+    "http://172.16.0.1/", "http://192.168.1.1/", "http://169.254.169.254/latest/meta-data",
+    "http://0.0.0.0/", "http://224.0.0.1/", "http://240.0.0.1/", "http://100.64.0.1/",
+    "http://[::ffff:127.0.0.1]/", "http://[fe80::1]/", "http://[fc00::1]/", "http://[ff02::1]/",
+    "http://[2002:7f00:1::]/", "http://user:pass@93.184.216.34/", "http://93.184.216.34:99999/",
+])
+def test_unsafe_urls_are_refused(url):
+    with pytest.raises(FetchError):
+        check_public_url(url)
+
+
+@pytest.mark.parametrize("url", [
+    "http://93.184.216.34/", "https://93.184.216.34:8443/x", "http://[2606:2800:220:1::1]/",
+])
+def test_public_addresses_are_allowed(url):
+    check_public_url(url)
+
+
+def resolver_for(mapping):
+    def resolve(host, port, type=0):
+        if host not in mapping:
+            raise socket.gaierror("unknown host")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))
+                for address in mapping[host]]
+    return resolve
+
+
+def test_dns_answers_are_checked():
+    resolver = resolver_for({
+        "good.example": ["93.184.216.34"],
+        "internal.example": ["10.1.2.3"],
+        "mixed.example": ["93.184.216.34", "127.0.0.1"],
+        "empty.example": [],
+        "decimal.example": ["2130706433"],
+    })
+    check_public_url("https://good.example/", resolver)
+    for host in ("internal.example", "mixed.example", "empty.example", "missing.example"):
+        with pytest.raises(FetchError):
+            check_public_url(f"https://{host}/", resolver)
+
+
+def test_real_context_blocks_loopback_before_any_request(tmp_path):
+    ctx = Context(tmp_path)
+    assert ctx.http.trust_env is False
+    for url in ("http://127.0.0.1:9/", "http://localhost:9/", "http://[::1]:9/"):
+        with pytest.raises(FetchError):
+            ctx.get(url)
+
+
+def test_request_is_streamed_without_automatic_redirects(tmp_path):
+    http = Script(Resp(chunks=(b'{"a": 1}',)))
+    result = Context(tmp_path, http).get("https://example.org/x", params={"q": "1"})
+    assert result.json() == {"a": 1}
+    url, kwargs = http.calls[0]
+    assert url == "https://example.org/x"
+    assert kwargs["stream"] is True and kwargs["allow_redirects"] is False
+    assert kwargs["params"] == {"q": "1"}
+    assert all(0 < value <= 10 for value in kwargs["timeout"])
+
+
+def test_redirect_to_private_address_is_blocked(tmp_path):
+    http = Script(redirect("http://169.254.169.254/latest"), Resp())
+    with pytest.raises(FetchError):
+        Context(tmp_path, http).get("https://example.org/")
+    assert len(http.calls) == 1
+
+
+def test_redirect_to_private_dns_name_is_blocked(tmp_path):
+    resolver = resolver_for({"example.org": ["93.184.216.34"], "evil.example": ["192.168.0.5"]})
+    http = Script(redirect("https://evil.example/x"), Resp())
+    with pytest.raises(FetchError):
+        Context(tmp_path, http, resolver).get("https://example.org/")
+    assert len(http.calls) == 1
+
+
+def test_redirect_to_other_scheme_is_blocked(tmp_path):
+    http = Script(redirect("file:///etc/passwd"), Resp())
+    with pytest.raises(FetchError):
+        Context(tmp_path, http).get("https://example.org/")
+
+
+def test_relative_redirects_are_followed_up_to_five_times(tmp_path):
+    http = Script(*[redirect(f"/{index}") for index in range(5)], Resp(chunks=(b"done",)))
+    result = Context(tmp_path, http).get("https://example.org/start")
+    assert result.text == "done"
+    assert [call[0] for call in http.calls][-1] == "https://example.org/4"
+    assert all(call[1]["params"] is None for call in http.calls[1:])
+
+
+def test_more_than_five_redirects_fail(tmp_path):
+    http = Script(*[redirect(f"/{index}") for index in range(6)], Resp())
+    with pytest.raises(FetchError, match="redirects"):
+        Context(tmp_path, http).get("https://example.org/start")
+    assert len(http.calls) == 6
+
+
+def test_redirect_without_location_fails(tmp_path):
+    with pytest.raises(FetchError):
+        Context(tmp_path, Script(Resp(302))).get("https://example.org/")
+
+
+def test_error_status_raises_oserror(tmp_path):
+    with pytest.raises(OSError):
+        Context(tmp_path, Script(Resp(500))).get("https://example.org/")
+
+
+def test_endless_response_is_cut_off_at_the_byte_ceiling(tmp_path):
+    served = []
+
+    def endless():
+        while True:
+            served.append(1)
+            yield b"x" * 8192
+
+    with pytest.raises(FetchError, match="too large"):
+        Context(tmp_path, Script(Resp(chunks=endless()))).get("https://example.org/")
+    assert len(served) * 8192 <= 5_000_000 + 8192
+
+
+def test_declared_content_length_over_ceiling_is_rejected_early(tmp_path):
+    response = Resp(headers={"Content-Length": "5000001"}, chunks=iter(()))
+    with pytest.raises(FetchError, match="too large"):
+        Context(tmp_path, Script(response)).get("https://example.org/")
+
+
+def test_byte_ceiling_boundary_is_exact(tmp_path):
+    ok = Context(tmp_path, Script(Resp(chunks=(b"x" * 10,))), max_bytes=10)
+    assert len(ok.get("https://example.org/").content) == 10
+    too_big = Context(tmp_path, Script(Resp(chunks=(b"x" * 5, b"x" * 6))), max_bytes=10)
+    with pytest.raises(FetchError):
+        too_big.get("https://example.org/")
+
+
+def test_text_only_fake_response_is_size_checked(tmp_path):
+    class Plain:
+        text = "x" * 11
+
+        def raise_for_status(self):
+            pass
+
+    with pytest.raises(FetchError):
+        Context(tmp_path, Script(Plain()), max_bytes=10).get("https://example.org/")
+
+
+def test_total_time_limit_applies_to_slow_streams(tmp_path):
+    response = Resp(chunks=(b"a", b"b", b"c", b"d"))
+    ctx = Context(tmp_path, Script(response), total_timeout=25, clock=Clock(10))
+    with pytest.raises(FetchError, match="time limit"):
+        ctx.get("https://example.org/")
+    assert response.closed
+
+
+def test_total_time_limit_applies_across_redirects(tmp_path):
+    http = Script(redirect("/a"), redirect("/b"), Resp())
+    ctx = Context(tmp_path, http, total_timeout=25, clock=Clock(10))
+    with pytest.raises(FetchError, match="time limit"):
+        ctx.get("https://example.org/")
+
+
+def test_charset_header_is_honoured(tmp_path):
+    response = Resp(headers={"Content-Type": 'text/html; charset="iso-8859-9"'},
+                    chunks=("İ".encode("iso-8859-9"),))
+    assert Context(tmp_path, Script(response)).get("https://example.org/").text == "İ"
+    unknown = Resp(headers={"Content-Type": "text/html; charset=nonsense"}, chunks=(b"ok",))
+    assert Context(tmp_path, Script(unknown)).get("https://example.org/").text == "ok"
+
+
+# --- Extractors under failure ----------------------------------------------------------
+
+URLS = [
+    ("https://youtu.be/example", "youtube"),
+    ("https://x.com/example/status/123", "x"),
+    ("https://example.org/story", "article"),
+]
+
+
+@pytest.mark.parametrize("url,source", URLS)
+@pytest.mark.parametrize("error", [
+    requests.exceptions.Timeout("slow"), requests.exceptions.ConnectionError("down"),
+    requests.exceptions.ReadTimeout("slow"), FetchError("blocked"), OSError("offline"),
+])
+def test_network_errors_fall_back_to_a_plain_note(tmp_path, url, source, error):
+    note, name = extract({"kind": "url", "url": url}, Context(tmp_path, Script(error)))
+    assert name == source
+    assert note.title == url
+
+
+@pytest.mark.parametrize("url,source", URLS)
+def test_blocked_redirect_falls_back(tmp_path, url, source):
+    http = Script(redirect("http://127.0.0.1/"))
+    note, name = extract({"kind": "url", "url": url}, Context(tmp_path, http))
+    assert (name, note.title) == (source, url)
+
+
+@pytest.mark.parametrize("url,source", URLS)
+def test_oversized_response_falls_back(tmp_path, url, source):
+    http = Script(Resp(headers={"Content-Length": "999999999"}))
+    note, name = extract({"kind": "url", "url": url}, Context(tmp_path, http))
+    assert (name, note.title) == (source, url)
+
+
+def serve(tmp_path, url, payload):
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    return extract({"kind": "url", "url": url}, Context(tmp_path, Script(Resp(chunks=(body,)))))
+
+
+@pytest.mark.parametrize("payload", [
+    [], None, "text", 5, {}, {"title": 5}, {"title": ""}, {"title": ["x"]}, b"not json",
+    {"title": "T", "author_name": 7}, {"title": "T", "author_name": ["a"]},
+])
+def test_youtube_survives_malformed_api_data(tmp_path, payload):
+    note, name = serve(tmp_path, "https://youtu.be/example", payload)
+    assert name == "youtube"
+    assert isinstance(note.title, str) and isinstance(note.body_markdown, str)
+    assert isinstance(note.metadata["channel"], str)
+    if isinstance(payload, dict) and payload.get("title") == "T":
+        assert note.title == "T" and note.metadata["channel"] == ""
+    else:
+        assert note.title == "https://youtu.be/example"
+
+
+@pytest.mark.parametrize("payload", [
+    [], None, "text", {}, {"tweet": None}, {"tweet": []}, {"tweet": "x"}, {"tweet": {}},
+    {"tweet": {"author": "x", "text": "y"}}, {"tweet": {"author": None, "text": "y"}},
+    {"tweet": {"author": {"name": 5}, "text": "t"}},
+    {"tweet": {"author": {"name": "n"}, "text": None}},
+    {"tweet": {"author": {"name": "n"}, "text": 12}},
+    {"tweet": {"author": {"name": "n"}, "text": ["t"]}},
+    {"tweet": {"author": {"name": ""}, "text": "t"}}, b"{broken",
+])
+def test_x_survives_malformed_api_data(tmp_path, payload):
+    url = "https://x.com/example/status/123"
+    note, name = serve(tmp_path, url, payload)
+    assert name == "x"
+    assert note.title == url
+    assert url in note.body_markdown
+
+
+def test_x_ignores_non_string_screen_name(tmp_path):
+    payload = {"tweet": {"author": {"name": "N", "screen_name": 5}, "text": "t"}}
+    note, _ = serve(tmp_path, "https://x.com/example/status/123", payload)
+    assert note.title == "Post by N" and note.metadata == {"author": ""}
+
+
+def test_x_status_without_id_makes_no_request(tmp_path):
+    http = Script()
+    note, name = extract({"kind": "url", "url": "https://x.com/example"}, Context(tmp_path, http))
+    assert name == "x" and http.calls == []
+    assert note.title == "https://x.com/example"
+
+
+def test_article_decodes_character_references_as_text(tmp_path):
+    html = (b"<title>t</title><p>&lt;script&gt;alert(1)&lt;/script&gt; ok</p>"
+            b"<script>hidden</script>")
+    note, name = serve(tmp_path, "https://example.org/story", html)
+    assert name == "article"
+    assert "<script>alert(1)</script> ok" in note.body_markdown
+    assert "hidden" not in note.body_markdown

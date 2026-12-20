@@ -1,16 +1,23 @@
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
+import tempfile
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 import yaml
 
 from snapvault.extractors import extract
 from snapvault.models import Context
+from snapvault.sanitize import escape_html, markdown, one_line, yaml_value
 
 DEFAULTS = {
     "notes_dir": "notes",
@@ -21,33 +28,112 @@ DEFAULTS = {
     "max_file_mb": 25,
 }
 
+MANIFEST_LIMIT = 1_000_000
+RESERVED_NAMES = {"capture.json", "ready", "error.md"}
+FORBIDDEN_NAME = re.compile(r"[/\\\x00-\x1f\x7f]")
+URL_PATTERN = re.compile(r"https?://\S+")
+PROTECTED_DIRS = {".git", ".github", ".snapvault", "inbox", "processed"}
+SLUG_BYTES = 80
+NAME_BYTES = 255
+
+
+def check_no_symlinks(root, path):
+    """Raise if any existing component of path below root is a symbolic link."""
+    root = Path(root)
+    current = root
+    for part in Path(path).relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Symbolic links are not allowed: {current.relative_to(root)}")
+
 
 def inside(root, path):
-    result = (root / path).resolve()
-    if not result.is_relative_to(root) or result == root:
+    """Join path onto root, refusing escapes, absolute paths and symlinks."""
+    root = Path(root)
+    if not isinstance(path, (str, Path)) or Path(path).is_absolute():
+        raise ValueError("Path must be a relative path")
+    candidate = Path(os.path.normpath(root / path))
+    if candidate == root or not candidate.is_relative_to(root):
         raise ValueError(f"Path must stay inside {root.name}")
-    return result
+    check_no_symlinks(root, candidate)
+    return candidate
+
+
+def make_dirs(root, path):
+    check_no_symlinks(root, path)
+    path.mkdir(parents=True, exist_ok=True)
+    check_no_symlinks(root, path)
+
+
+@contextlib.contextmanager
+def open_regular(path):
+    """Open an existing regular file for reading without following symlinks."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise ValueError(f"Missing or unsafe file: {Path(path).name}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"Not a regular file: {Path(path).name}")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        yield stream
+
+
+def truncate_bytes(text, limit):
+    return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+
+
+def valid_name(name):
+    return (
+        isinstance(name, str) and bool(name) and name not in {".", ".."}
+        and name.casefold() not in RESERVED_NAMES and not FORBIDDEN_NAME.search(name)
+        and len(name.encode("utf-8")) <= NAME_BYTES
+    )
+
+
+def parse_limit(value):
+    try:
+        if isinstance(value, bool):
+            raise InvalidOperation
+        limit = Decimal(str(value)) * 1_000_000
+    except InvalidOperation:
+        raise ValueError("Invalid max_file_mb") from None
+    if not limit.is_finite() or limit <= 0:
+        raise ValueError("Invalid max_file_mb")
+    return int(limit)
 
 
 def validate(folder, maximum):
-    manifest = folder / "capture.json"
-    ready = folder / "READY"
-    if manifest.is_symlink() or ready.is_symlink() or ready.stat().st_size:
-        raise ValueError("Expected a regular manifest and empty READY file")
-    capture = json.loads(manifest.read_text(encoding="utf-8"))
+    with open_regular(folder / "READY") as stream:
+        if os.fstat(stream.fileno()).st_size:
+            raise ValueError("Expected an empty READY file")
+    with open_regular(folder / "capture.json") as stream:
+        raw = stream.read(MANIFEST_LIMIT + 1)
+    if len(raw) > MANIFEST_LIMIT:
+        raise ValueError("capture.json is too large")
+    capture = json.loads(raw.decode("utf-8"))
+    if not isinstance(capture, dict):
+        raise TypeError("capture.json must contain an object")
     if type(capture["schema_version"]) is not int or capture["schema_version"] != 1:
         raise ValueError("Unsupported schema version")
     identifier = capture["id"]
-    if not re.fullmatch(r"[0-9a-f]{8}", identifier):
+    if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{8}", identifier):
         raise ValueError("Invalid capture id")
     created = capture["created_at"]
-    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", created):
+    if not isinstance(created, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", created):
         raise ValueError("created_at must be UTC ISO8601")
     timestamp = datetime.fromisoformat(created)
     if folder.name != timestamp.strftime("%Y%m%dT%H%M%SZ") + "-" + identifier:
         raise ValueError("Folder name does not match capture")
+    client = capture["client"]
+    if not isinstance(client, dict):
+        raise TypeError("Invalid client")
     for key in ("name", "version", "platform"):
-        if not isinstance(capture["client"][key], str) or not capture["client"][key]:
+        if not isinstance(client[key], str) or not client[key]:
             raise ValueError(f"Invalid client {key}")
     for key in ("url", "text", "note", "source_app"):
         if key in capture and not isinstance(capture[key], str):
@@ -56,8 +142,8 @@ def validate(folder, maximum):
     if kind not in {"url", "text", "file"}:
         raise ValueError("Invalid kind")
     if kind == "url" or "url" in capture:
-        parsed = urlsplit(capture["url"])
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        url = capture.get("url", "")
+        if not URL_PATTERN.fullmatch(url) or not urlsplit(url).hostname:
             raise ValueError("Expected HTTP(S) URL")
     if kind == "text" and "text" not in capture:
         raise ValueError("Missing text")
@@ -66,20 +152,18 @@ def validate(folder, maximum):
         raise ValueError("Invalid files list")
     seen = set()
     for item in files:
+        if not isinstance(item, dict):
+            raise TypeError("Invalid attachment entry")
         name = item["name"]
-        if (not name or name in {".", "..", "capture.json", "READY", "ERROR.md"}
-                or "/" in name or "\\" in name or name in seen):
+        if not valid_name(name) or name.casefold() in seen:
             raise ValueError("Invalid or duplicate attachment name")
-        seen.add(name)
-        path = folder / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"Missing attachment: {name}")
-        size = path.stat().st_size
-        if size > maximum:
-            raise ValueError(f"Attachment exceeds size limit: {name}")
-        if type(item["size"]) is not int or size != item["size"]:
-            raise ValueError(f"Attachment size mismatch: {name}")
-        with path.open("rb") as stream:
+        seen.add(name.casefold())
+        with open_regular(folder / name) as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size > maximum:
+                raise ValueError(f"Attachment exceeds size limit: {name}")
+            if type(item["size"]) is not int or size != item["size"]:
+                raise ValueError(f"Attachment size mismatch: {name}")
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if digest != item["sha256"]:
             raise ValueError(f"Attachment checksum mismatch: {name}")
@@ -88,139 +172,296 @@ def validate(folder, maximum):
     return capture
 
 
-def yaml_value(value):
-    return json.dumps(value, ensure_ascii=False)
-
-
 def render(template, capture, note, source, links):
-    fields = {
+    url = capture.get("url", "")
+    attachments = "\n".join(markdown_link for markdown_link, _ in links)
+    values = {
         "id": capture["id"],
-        "title": note.title,
+        "title": one_line(note.title),
         "created_at": capture["created_at"],
         "source_type": source,
+        "platform": one_line(capture["client"]["platform"]),
+        "url": escape_html(url),
+        "user_note": markdown(capture.get("note", "")),
+        "body": markdown(note.body_markdown),
+        "attachment_urls": json.dumps([target for _, target in links]),
+        "attachments": attachments,
+        "metadata": escape_html(json.dumps(note.metadata, ensure_ascii=False, default=str)),
+    }
+    values["source_section"] = f"## Source\n\n{values['url']}" if url else ""
+    values["files_section"] = f"## Files\n\n{attachments}" if links else ""
+    values["obsidian_source_section"] = f"## Kaynak\n\n{values['url']}" if url else ""
+    values["obsidian_files_section"] = f"## Dosyalar\n\n{attachments}" if links else ""
+    raw = dict(values)
+    raw.update({
+        "title": note.title,
         "platform": capture["client"]["platform"],
-        "url": capture.get("url", ""),
+        "url": url,
         "user_note": capture.get("note", ""),
         "body": note.body_markdown,
-        "attachment_urls": [url for _, url in links],
-        "attachments": "\n".join(markdown for markdown, _ in links),
+        "attachment_urls": [target for _, target in links],
         "metadata": note.metadata,
-    }
-    fields["source_section"] = f"## Source\n\n{fields['url']}" if fields["url"] else ""
-    fields["files_section"] = f"## Files\n\n{fields['attachments']}" if links else ""
-    fields["obsidian_source_section"] = (
-        f"## Kaynak\n\n{fields['url']}" if fields["url"] else ""
+    })
+    values["obsidian_url_field"] = f"url: {yaml_value(url)}\n" if url else ""
+    values["obsidian_attachments_field"] = (
+        f"ek_urller: {yaml_value(raw['attachment_urls'])}\n" if links else ""
     )
-    fields["obsidian_files_section"] = (
-        f"## Dosyalar\n\n{fields['attachments']}" if links else ""
-    )
-    fields["obsidian_url_field"] = f"url: {yaml_value(fields['url'])}\n" if fields["url"] else ""
-    fields["obsidian_attachments_field"] = (
-        f"ek_urller: {yaml_value(fields['attachment_urls'])}\n" if links else ""
-    )
+    raw["obsidian_url_field"] = values["obsidian_url_field"]
+    raw["obsidian_attachments_field"] = values["obsidian_attachments_field"]
 
     def replace(match):
         name = match[1]
         if name.endswith("_yaml"):
-            return yaml_value(fields[name[:-5]])
-        return str(fields[name])
+            return yaml_value(raw[name[:-5]])
+        return str(values[name])
 
     return re.sub(r"\{\{(\w+)\}\}", replace, template)
 
 
-def atomic_write(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".snapvault-tmp")
-    temporary.write_text(content, encoding="utf-8")
-    temporary.replace(path)
+def _atomic(path, root, fill, exclusive=False):
+    """Write a file through a unique O_EXCL temporary file in the same directory."""
+    check_no_symlinks(root, path.parent)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".snapvault-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            fill(stream)
+        os.chmod(temporary, 0o644)
+        if exclusive:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise ValueError(f"Note filename already exists: {path.name}") from None
+        else:
+            os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
+def atomic_write(path, content, root, exclusive=False):
+    _atomic(path, root, lambda stream: stream.write(content.encode("utf-8")), exclusive)
+
+
+def copy_regular(source, destination, root):
+    def fill(stream):
+        with open_regular(source) as handle:
+            shutil.copyfileobj(handle, stream)
+    _atomic(destination, root, fill)
 
 
 def cleanup(root, folder, mode):
     if mode == "move":
         destination = inside(root, Path("processed") / folder.name)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists():
-            raise ValueError("Processed folder already exists")
-        error = folder / "ERROR.md"
-        error.unlink(missing_ok=True)
+        make_dirs(root, destination.parent)
+        if os.path.lexists(destination):
+            # Already archived by an earlier run: the resubmitted copy is redundant.
+            shutil.rmtree(folder)
+            return
+        (folder / "ERROR.md").unlink(missing_ok=True)
         folder.rename(destination)
     else:
         shutil.rmtree(folder)
 
 
-def process(root, dry_run=False, http=None):
-    root = Path(root).resolve()
+@dataclass
+class Settings:
+    root: Path
+    config: dict
+    template: str
+    notes: Path
+    attachments: Path
+    maximum: int
+    dry_run: bool
+    http: Any
+
+
+def load_config(root):
     config = DEFAULTS.copy()
     config_path = root / "snapvault.yml"
     if config_path.exists():
-        config.update(yaml.safe_load(config_path.read_text(encoding="utf-8")) or {})
+        loaded = yaml.safe_load(inside(root, "snapvault.yml").read_text(encoding="utf-8")) or {}
+        if not isinstance(loaded, dict):
+            raise ValueError("snapvault.yml must contain a mapping")
+        config.update(loaded)
     if config["after_process"] not in {"delete", "move"}:
         raise ValueError("Invalid after_process")
-    maximum = float(config["max_file_mb"]) * 1_000_000
-    if not 0 < maximum < float("inf"):
-        raise ValueError("Invalid max_file_mb")
+    if not isinstance(config["filename_pattern"], str):
+        raise TypeError("Invalid filename_pattern")
+    for key in ("notes_dir", "attachments_dir"):
+        relative = inside(root, config[key]).relative_to(root)
+        if relative.parts[0] in PROTECTED_DIRS:
+            raise ValueError(f"{key} must not be inside {relative.parts[0]}")
+    return config
+
+
+def output_paths(root):
+    """Repository-relative paths a run may change, for selective staging."""
+    root = Path(root).resolve()
+    config = load_config(root)
+    return [config["notes_dir"], config["attachments_dir"], ".snapvault", "inbox", "processed"]
+
+
+def read_pending(path, settings):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        note = record["note"]
+        digest = record.get("sha256")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"Unreadable pending record {path.name}; delete it to retry") from exc
+    target = inside(settings.root, note)
+    if not target.is_relative_to(settings.notes):
+        raise ValueError("Pending record points outside the notes directory")
+    return target, digest
+
+
+def file_digest(path):
+    with open_regular(path) as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def commit(settings, folder, capture, note, source, marker):
+    root, identifier = settings.root, capture["id"]
+    slug = truncate_bytes(re.sub(r"[^\w-]+", "-", note.title).strip("-"), SLUG_BYTES)
+    slug = slug.strip("-") or "capture"
+    filename = settings.config["filename_pattern"].format(
+        id=identifier, title=slug, date=capture["created_at"][:10], source_type=source
+    )
+    if any(len(part.encode("utf-8")) > NAME_BYTES for part in Path(filename).parts):
+        raise ValueError("Generated note filename is too long")
+    target = inside(settings.notes, filename)
+    if target.suffix != ".md":
+        raise ValueError("filename_pattern must produce a Markdown file")
+    pending = marker.with_suffix(".pending")
+    owned = False
+    had_pending = os.path.lexists(pending)
+    if had_pending:
+        target, recorded = read_pending(pending, settings)
+        if os.path.lexists(target):
+            if recorded is None or file_digest(target) != recorded:
+                raise ValueError("Note exists but is not owned by this capture")
+            owned = True
+    else:
+        if os.path.lexists(target):
+            raise ValueError("Note filename already exists or is reserved")
+        for record in marker.parent.glob("*.pending"):
+            try:
+                other = read_pending(record, settings)[0]
+            except ValueError:
+                continue
+            if other == target:
+                raise ValueError("Note filename already exists or is reserved")
+    links = []
+    for item in capture["files"]:
+        name = item["name"]
+        destination = inside(settings.attachments, Path(identifier) / name)
+        url = quote(os.path.relpath(destination, target.parent), safe="/")
+        prefix = "!" if item["mime"].startswith("image/") else ""
+        label = " ".join(escape_html(name).split()).replace("[", "\\[").replace("]", "\\]")
+        links.append((f"{prefix}[{label}]({url})", url))
+    output = render(settings.template, capture, note, source, links)
+    if settings.dry_run:
+        print(f"Would process {folder.name} -> {target.relative_to(root)}")
+        return
+    record = json.dumps({
+        "note": str(target.relative_to(root)),
+        "sha256": hashlib.sha256(output.encode("utf-8")).hexdigest(),
+    })
+    created, wrote_note, committed = [], False, False
+    try:
+        make_dirs(root, marker.parent)
+        atomic_write(pending, record, root)
+        for item in capture["files"]:
+            destination = inside(settings.attachments, Path(identifier) / item["name"])
+            make_dirs(root, destination.parent)
+            created.append(destination)
+            copy_regular(folder / item["name"], destination, root)
+        if not owned:
+            make_dirs(root, target.parent)
+            atomic_write(target, output, root, exclusive=True)
+            wrote_note = True
+        os.replace(pending, marker)
+        committed = True
+    finally:
+        if not committed:
+            # A reservation left by an earlier crash is kept so the retry can recover it.
+            rollback(settings, identifier, created, target if wrote_note else None,
+                     None if had_pending else pending)
+
+
+def rollback(settings, identifier, created, note, pending):
+    """Undo a half-finished capture so the next run starts clean."""
+    for path in [*created, *([note] if note else []), *([pending] if pending else [])]:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Could not remove {path.name} during rollback: {exc}")
+    with contextlib.suppress(OSError):
+        (settings.attachments / identifier).rmdir()
+
+
+def handle(settings, folder):
+    capture = validate(folder, settings.maximum)
+    identifier = capture["id"]
+    marker = inside(settings.root, Path(".snapvault/processed") / f"{identifier}.json")
+    if os.path.lexists(marker):
+        if not settings.dry_run:
+            cleanup(settings.root, folder, settings.config["after_process"])
+        return
+    ctx = Context(folder) if settings.http is None else Context(folder, settings.http)
+    note, source = extract(capture, ctx)
+    if not isinstance(note.title, str) or not isinstance(note.body_markdown, str):
+        raise TypeError("Extractor returned an invalid note")
+    commit(settings, folder, capture, note, source, marker)
+    if settings.dry_run:
+        return
+    cleanup(settings.root, folder, settings.config["after_process"])
+    print(f"Processed {folder.name}")
+
+
+def describe(exc):
+    if isinstance(exc, KeyError):
+        return f"Missing or invalid field {exc}"
+    return str(exc) or exc.__class__.__name__
+
+
+def report_error(root, folder, message):
+    try:
+        atomic_write(
+            folder / "ERROR.md", f"# Processing failed\n\n{one_line(message)}\n", root
+        )
+    except Exception as exc:  # noqa: BLE001 - never let reporting stop other captures
+        print(f"Could not write ERROR.md for {folder.name}: {exc}")
+
+
+def process(root, dry_run=False, http=None):
+    root = Path(root).resolve()
+    config = load_config(root)
     template = inside(root, config["template"]).read_text(encoding="utf-8")
-    notes = inside(root, config["notes_dir"])
-    attachments = inside(root, config["attachments_dir"])
+    settings = Settings(
+        root, config, template, inside(root, config["notes_dir"]),
+        inside(root, config["attachments_dir"]), parse_limit(config["max_file_mb"]),
+        dry_run, http,
+    )
     inbox = root / "inbox"
+    if inbox.is_symlink() or (inbox.exists() and not inbox.is_dir()):
+        print("Failed inbox: inbox must be a regular directory, not a symbolic link")
+        return 1
     if not inbox.exists():
         return 0
     failures = 0
     for folder in sorted(inbox.iterdir()):
-        if folder.is_symlink() or not folder.is_dir() or not (folder / "READY").is_file():
+        if folder.is_symlink():
+            failures += 1
+            print(f"Failed {folder.name}: symbolic links are not allowed in the inbox")
+            continue
+        if not folder.is_dir() or not os.path.lexists(folder / "READY"):
             continue
         try:
-            capture = validate(folder, maximum)
-            identifier = capture["id"]
-            marker = inside(root, Path(".snapvault/processed") / f"{identifier}.json")
-            if marker.exists():
-                if not dry_run:
-                    cleanup(root, folder, config["after_process"])
-                continue
-            ctx = Context(folder) if http is None else Context(folder, http)
-            note, source = extract(capture, ctx)
-            slug = re.sub(r"[^\w-]+", "-", note.title).strip("-")[:80] or "capture"
-            filename = config["filename_pattern"].format(
-                id=identifier, title=slug, date=capture["created_at"][:10],
-                source_type=source
-            )
-            target = inside(notes, filename)
-            if target.suffix != ".md":
-                raise ValueError("filename_pattern must produce a Markdown file")
-            # Reserve a stable output path before writing any generated files.
-            pending = marker.with_suffix(".pending")
-            if pending.exists():
-                target = inside(root, json.loads(pending.read_text())["note"])
-            elif target.exists() or any(
-                json.loads(record.read_text())["note"] == str(target.relative_to(root))
-                for record in marker.parent.glob("*.pending")
-            ):
-                raise ValueError("Note filename already exists or is reserved")
-            links = []
-            for item in capture["files"]:
-                name = item["name"]
-                destination = inside(attachments, Path(identifier) / name)
-                url = quote(os.path.relpath(destination, target.parent), safe="/")
-                prefix = "!" if item["mime"].startswith("image/") else ""
-                label = name.replace("[", "\\[").replace("]", "\\]")
-                links.append((f"{prefix}[{label}]({url})", url))
-            output = render(template, capture, note, source, links)
-            if dry_run:
-                print(f"Would process {folder.name} -> {target.relative_to(root)}")
-                continue
-            reservation = json.dumps({"note": str(target.relative_to(root))})
-            atomic_write(pending, reservation)
-            for item in capture["files"]:
-                destination = inside(attachments, Path(identifier) / item["name"])
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(folder / item["name"], destination)
-            atomic_write(target, output)
-            pending.replace(marker)
-            cleanup(root, folder, config["after_process"])
-            print(f"Processed {folder.name}")
+            handle(settings, folder)
         except Exception as exc:  # noqa: BLE001 - isolate failures per capture
             failures += 1
-            print(f"Failed {folder.name}: {exc}")
+            message = describe(exc)
+            print(f"Failed {folder.name}: {message}")
             if not dry_run:
-                atomic_write(folder / "ERROR.md", f"# Processing failed\n\n{exc}\n")
+                report_error(root, folder, message)
     return failures

@@ -5,10 +5,18 @@ notes. GitHub Actions runs the extractor on ready captures. No server required.
 
 ## Setup
 
-1. Select **Use this template** on GitHub to create your own repository.
-2. Create a fine-grained personal access token scoped to that repository with
+1. Select **Use this template** on GitHub to create your own repository. (If
+   you publish a copy of this project yourself, first tick **Template
+   repository** under Settings > General so the button appears.)
+2. Open the **Actions** tab of your new repository and enable workflows if
+   GitHub asks. Repositories created from a template may start with Actions
+   disabled.
+3. Go to **Settings > Actions > General > Workflow permissions**, choose
+   **Read and write permissions** and save. The workflow needs this to commit
+   notes back to your repository.
+4. Create a fine-grained personal access token scoped to that repository with
    **Contents: Read and write** permission.
-3. Enter your repository and token in a compatible share client.
+5. Enter your repository and token in a compatible share client.
 
 Mobile and desktop clients are planned. For now, submit a capture following
 [SPEC.md](SPEC.md) and commit READY to try the workflow.

@@ -14,14 +14,20 @@ def matches(capture):
 
 def extract(capture, ctx):
     url = capture["url"]
+    fallback = Note(url, f"[Open post]({url})")
     match = re.search(r"/status/(\d+)", urlsplit(url).path)
-    if match:
-        try:
-            tweet = ctx.get(f"https://api.fxtwitter.com/status/{match[1]}").json()["tweet"]
-            author = tweet["author"]
-            return Note(f"Post by {author['name']}", tweet["text"], {
-                "author": author.get("screen_name", "")
-            })
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return Note(url, f"[Open post]({url})")
-    return Note(url, f"[Open post]({url})")
+    if not match:
+        return fallback
+    try:
+        data = ctx.get(f"https://api.fxtwitter.com/status/{match[1]}").json()
+        tweet = data["tweet"]
+        author, text = tweet["author"], tweet["text"]
+        name = author["name"]
+        if not all(isinstance(value, str) for value in (name, text)) or not name.strip():
+            return fallback
+        screen_name = author.get("screen_name", "")
+        return Note(f"Post by {name}", text, {
+            "author": screen_name if isinstance(screen_name, str) else ""
+        })
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return fallback

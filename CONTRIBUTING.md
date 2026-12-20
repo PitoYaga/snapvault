@@ -28,10 +28,20 @@ def extract(capture, ctx):
     url = capture["url"]
     try:
         data = ctx.get(url).json()
-        return Note(data["title"], data["description"])
-    except Exception:
+        title, description = data["title"], data["description"]
+        if not isinstance(title, str) or not isinstance(description, str):
+            raise ValueError("unexpected field types")
+        return Note(title, description)
+    except (OSError, ValueError, KeyError, TypeError):
+        # Expected network and data problems only: let real bugs surface.
         return Note(url, f"[Open source]({url})")
 ```
+
+`ctx.get` only fetches public HTTP(S) hosts, follows at most five redirects and
+stops after 5 MB or 30 seconds. Violations raise an `OSError` subclass, so the
+fallback above handles them. Never trust API field types: check them before
+building a Note. The processor escapes raw HTML and unsafe link schemes in
+titles and bodies, so extractors return plain text or Markdown.
 
 Return a Note with a title, Markdown body, optional metadata dictionary and
 attachment names. The processor preserves manifest attachments for all
