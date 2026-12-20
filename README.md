@@ -48,4 +48,11 @@ python -m snapvault process --repo-root . --dry-run
 python -m snapvault process
 ```
 
+## Security
+
+Captures and remote content are untrusted. Snapvault renders structured
+content with escaped text and validated links. Use a Markdown viewer with
+HTML and URL sanitization, especially when enabling extensions. See
+[SECURITY.md](SECURITY.md) for the threat model and remaining limitations.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development. MIT licensed.

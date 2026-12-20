@@ -27,14 +27,22 @@ def publish(branch):
             ).returncode == 0:
                 paths.append(os.fsencode(literal) + b"\0")
         if paths:
-            git("add", "--pathspec-from-file=-", "--pathspec-file-nul",
-                input=b"".join(paths), check=True)
+            try:
+                git("add", "--pathspec-from-file=-", "--pathspec-file-nul",
+                    input=b"".join(paths), check=True)
+            except subprocess.CalledProcessError:
+                print("ERROR: Could not stage processing results; check ignored paths and git errors")
+                return 1
         if git("diff", "--cached", "--quiet").returncode == 1:
             git("commit", "-m", "Process captures", check=True)
         if git("push", "origin", f"HEAD:refs/heads/{branch}").returncode == 0:
             return int(bool(status))
         if attempt < 2:
-            git("fetch", "origin", branch, check=True)
-            git("reset", "--hard", "FETCH_HEAD", check=True)
+            try:
+                git("fetch", "origin", branch, check=True)
+                git("reset", "--hard", "FETCH_HEAD", check=True)
+            except subprocess.CalledProcessError:
+                print("ERROR: Could not refresh the checkout for publication retry")
+                return 1
     print("Could not publish results after 3 attempts")
     return 1

@@ -24,7 +24,7 @@ class FetchError(OSError):
 @dataclass
 class Note:
     title: str
-    body_markdown: str
+    blocks: list
     metadata: dict[str, Any] = field(default_factory=dict)
     attachments: list[str] = field(default_factory=list)
 
@@ -98,7 +98,7 @@ def check_public_url(url, resolver=None):
     for address in addresses:
         if _blocked(address):
             raise FetchError("Refusing to fetch a non-public address")
-    return addresses
+    return list(dict.fromkeys(addresses))
 
 
 def bounded(call, timeout):
@@ -132,7 +132,7 @@ class PinnedAdapter(requests.adapters.HTTPAdapter):
         super().init_poolmanager(*args, **kwargs)
 
 
-def pinned_get(session, url, address, params, timeout, **kwargs):
+def pinned_get(session, url, address, params, timeout, *, first_origin=True, **kwargs):
     parts = urlsplit(url)
     host = parts.hostname
     literal = f"[{address}]" if address.version == 6 else str(address)
@@ -140,7 +140,7 @@ def pinned_get(session, url, address, params, timeout, **kwargs):
         literal += f":{parts.port}"
     pinned = parts._replace(netloc=literal).geturl()
     request = requests.Request("GET", pinned, params=params, **kwargs)
-    prepared = session.prepare_request(request)
+    prepared = session.prepare_request(request) if first_origin else request.prepare()
     prepared.headers["Host"] = parts.netloc
     adapter = PinnedAdapter(host) if parts.scheme == "https" else requests.adapters.HTTPAdapter()
     try:
@@ -181,6 +181,9 @@ class Context:
     def _get(self, url, **kwargs):
         deadline = self.clock() + self.total_timeout
         params = kwargs.pop("params", None)
+        origin = urlsplit(url)
+        if isinstance(self.http, requests.Session) and self.resolver is None:
+            raise FetchError("A resolver is required with a requests Session")
         for _ in range(self.max_redirects + 1):
             addresses = check_public_url(url, self.resolver) if self.resolver is None else bounded(
                 lambda url=url: check_public_url(url, self.resolver), deadline - self.clock()
@@ -190,12 +193,27 @@ class Context:
                 raise FetchError("Total time limit exceeded")
             timeout = (min(5, remaining), min(10, remaining))
             adapter = None
+            current = urlsplit(url)
+            first_origin = (current.scheme, current.netloc) == (origin.scheme, origin.netloc)
+            hop_kwargs = kwargs if first_origin else {}
             if isinstance(self.http, requests.Session):
-                response, adapter = pinned_get(self.http, url, addresses[0], params, timeout,
-                                               **kwargs)
+                for address in addresses:
+                    remaining = deadline - self.clock()
+                    if remaining <= 0:
+                        raise FetchError("Total time limit exceeded")
+                    timeout = (min(5, remaining), min(10, remaining))
+                    try:
+                        response, adapter = pinned_get(
+                            self.http, url, address, params, timeout,
+                            first_origin=first_origin, **hop_kwargs,
+                        )
+                        break
+                    except (requests.ConnectionError, requests.Timeout):
+                        if address == addresses[-1]:
+                            raise
             else:
                 response = self.http.get(url, params=params, timeout=timeout,
-                                         stream=True, allow_redirects=False, **kwargs)
+                                         stream=True, allow_redirects=False, **hop_kwargs)
             try:
                 headers = getattr(response, "headers", None) or {}
                 if getattr(response, "status_code", 200) in REDIRECT_CODES:

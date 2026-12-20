@@ -15,16 +15,24 @@ clients may create invalid captures, and processing may be interrupted.
   public-address rules, including embedded IPv4 addresses. Requests connect
   to a checked numeric address with the original Host and TLS server name.
   Proxy environment variables are ignored. TLS verification stays enabled.
-  DNS rebinding is a lower risk in this setting; pinning removes the second
-  hostname lookup for the connection.
+  DNS rebinding between validation and connection is prevented by address
+  pinning. Validated addresses are tried in order. Request-specific headers
+  and authentication are confined to the original origin.
 - Redirect bodies are closed unread. A bounded worker limits elapsed fetch
   time, including DNS, and socket timeouts and response byte limits also
   apply. A timed-out daemon worker may finish later if a system DNS lookup
   or socket read cannot be interrupted immediately.
-- Markdown output escapes raw HTML and checks link schemes. Code spans,
-  fenced code, entities and ordinary autolinks are supported by a small
-  tokenizer. Markdown renderer extensions may have different parsing rules;
-  use a renderer with its own HTML and URL sanitization for untrusted notes.
+- Extractors return structured blocks and inline nodes. The renderer escapes
+  literal text, generates its own CommonMark structure, validates HTTP(S)
+  and mailto destinations, and uses fences longer than any backtick run in
+  a code block. User notes are literal text. No raw HTML markup is emitted.
+  Rendering is bounded by a 200 KB text/block budget, a 2 MB total input
+  budget and a nesting limit. Truncated content is marked. Markdown renderer
+  extensions may have different parsing rules. Use a renderer with its own
+  HTML and URL sanitization for untrusted notes.
+- Capture URL syntax follows a shared schema pattern, with additional Python
+  URL parsing and fetch-time checks. ECMA and Python parsing edge cases can
+  differ, and schema acceptance alone does not guarantee fetch eligibility.
 - Capture validation checks paths, file types, sizes and checksums. Pending
   records track output paths and digests; existing attachments without
   recorded ownership are rejected. Legacy pending records can recover

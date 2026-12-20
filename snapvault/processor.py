@@ -17,7 +17,8 @@ import yaml
 
 from snapvault.extractors import extract
 from snapvault.models import Context
-from snapvault.sanitize import escape_html, markdown, one_line, yaml_value
+from snapvault.render import Link, Paragraph, Text, attachment_link, one_line, render_blocks
+from snapvault.sanitize import yaml_value
 
 DEFAULTS = {
     "notes_dir": "notes",
@@ -190,12 +191,12 @@ def render(template, capture, note, source, links):
         "created_at": capture["created_at"],
         "source_type": source,
         "platform": one_line(capture["client"]["platform"]),
-        "url": escape_html(url),
-        "user_note": markdown(capture.get("note", "")),
-        "body": markdown(note.body_markdown),
+        "url": render_blocks([Paragraph([Link(url, url)])]),
+        "user_note": render_blocks([Paragraph([Text(capture.get("note", ""))])]),
+        "body": render_blocks(note.blocks),
         "attachment_urls": json.dumps([target for _, target in links]),
         "attachments": attachments,
-        "metadata": escape_html(json.dumps(note.metadata, ensure_ascii=False, default=str)),
+        "metadata": one_line(json.dumps(note.metadata, ensure_ascii=False, default=str)),
     }
     values["source_section"] = f"## Source\n\n{values['url']}" if url else ""
     values["files_section"] = f"## Files\n\n{attachments}" if links else ""
@@ -207,7 +208,7 @@ def render(template, capture, note, source, links):
         "platform": capture["client"]["platform"],
         "url": url,
         "user_note": capture.get("note", ""),
-        "body": note.body_markdown,
+        "body": values["body"],
         "attachment_urls": [target for _, target in links],
         "metadata": note.metadata,
     })
@@ -305,13 +306,6 @@ def load_config(root):
     return config
 
 
-def output_paths(root):
-    """Repository-relative paths a run may change, for selective staging."""
-    root = Path(root).resolve()
-    config = load_config(root)
-    return [config["notes_dir"], config["attachments_dir"], ".snapvault", "inbox", "processed"]
-
-
 def read_pending(path, settings):
     try:
         with open_regular(path) as stream:
@@ -375,9 +369,7 @@ def commit(settings, folder, capture, note, source, marker):
         name = item["name"]
         destination = inside(settings.attachments, Path(identifier) / name)
         url = quote(os.path.relpath(destination, target.parent), safe="/")
-        prefix = "!" if item["mime"].startswith("image/") else ""
-        label = " ".join(escape_html(name).split()).replace("[", "\\[").replace("]", "\\]")
-        links.append((f"{prefix}[{label}]({url})", url))
+        links.append((attachment_link(name, url, item["mime"].startswith("image/")), url))
     output = render(settings.template, capture, note, source, links)
     if settings.dry_run:
         print(f"Would process {folder.name} -> {target.relative_to(root)}")
@@ -421,8 +413,9 @@ def commit(settings, folder, capture, note, source, marker):
         os.replace(pending, marker)
     except BaseException:
         for path in created:
-            if file_digest(path) == entries[str(path.relative_to(root))]:
-                path.unlink()
+            with contextlib.suppress(ValueError, FileNotFoundError):
+                if file_digest(path) == entries[str(path.relative_to(root))]:
+                    path.unlink()
         if not had_pending:
             pending.unlink(missing_ok=True)
         with contextlib.suppress(OSError):
@@ -459,7 +452,7 @@ def handle(settings, folder):
         return
     ctx = Context(folder) if settings.http is None else Context(folder, settings.http)
     note, source = extract(capture, ctx)
-    if not isinstance(note.title, str) or not isinstance(note.body_markdown, str):
+    if not isinstance(note.title, str) or not isinstance(note.blocks, list):
         raise TypeError("Extractor returned an invalid note")
     commit(settings, folder, capture, note, source, marker)
     if settings.dry_run:

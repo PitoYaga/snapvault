@@ -5,6 +5,7 @@ import pytest
 
 from snapvault.extractors import extract
 from snapvault.models import Context
+from snapvault.render import render_blocks
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -40,17 +41,17 @@ def test_remote_extractors(tmp_path, url, fixture, source, title, body):
     note, name = extract(capture, Context(tmp_path, HTTP(fixture)))
     assert name == source
     assert note.title == title
-    assert body in note.body_markdown
-    assert "hidden" not in note.body_markdown
+    assert body in render_blocks(note.blocks)
+    assert "hidden" not in render_blocks(note.blocks)
     fallback, name = extract(capture, Context(tmp_path, HTTP()))
     assert name == source
     assert fallback.title == url
-    assert url in fallback.body_markdown or "Transcript unavailable" in fallback.body_markdown
+    assert url in render_blocks(fallback.blocks) or "Transcript unavailable" in render_blocks(fallback.blocks)
 
 
 def test_text(tmp_path):
     note, source = extract({"kind": "text", "text": "Hello\nworld"}, Context(tmp_path, HTTP()))
-    assert (source, note.title, note.body_markdown) == ("text", "Hello", "Hello\nworld")
+    assert (source, note.title, render_blocks(note.blocks)) == ("text", "Hello", "Hello  \nworld")
 
 
 def test_file(tmp_path):
@@ -59,3 +60,27 @@ def test_file(tmp_path):
     )
     assert source == "file"
     assert note.attachments == ["image.png"]
+
+
+def test_article_structure(tmp_path):
+    html = (
+        '<main><h2>Heading</h2><p>Before <strong>bold</strong> '
+        '<a href="/story">story</a> <a href="javascript:x">bad</a></p>'
+        '<ul><li>One</li><li>Two</li></ul><blockquote>Quote</blockquote>'
+        '<pre>if x &lt; y:\n    print(`x`)</pre>'
+        '<img src="/image.png" alt="picture"></main>'
+    )
+
+    class ArticleHTTP:
+        def get(self, url, **kwargs):
+            return Response(html)
+
+    note, _ = extract({"kind": "url", "url": "https://example.org/"}, Context(tmp_path, ArticleHTTP()))
+    body = render_blocks(note.blocks)
+    assert "## Heading" in body
+    assert "**bold**" in body
+    assert "[story](<https://example.org/story>)" in body
+    assert "javascript:" not in body and "bad" in body
+    assert "- One\n- Two" in body and "> Quote" in body
+    assert "```\nif x < y:\n    print(`x`)\n```" in body
+    assert "![picture](<https://example.org/image.png>)" in body

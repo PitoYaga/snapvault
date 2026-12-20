@@ -1,6 +1,7 @@
 from urllib.parse import urlsplit
 
 from snapvault.models import Note
+from snapvault.render import Paragraph, Text
 
 PRIORITY = 10
 
@@ -25,4 +26,4 @@ def extract(capture, ctx):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     body = f"Channel: {channel}\n\nTranscript unavailable." if channel else "Transcript unavailable."
-    return Note(title, body, {"channel": channel})
+    return Note(title, [Paragraph([Text(body)])], {"channel": channel})

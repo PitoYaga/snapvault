@@ -9,7 +9,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from snapvault import processor
-from snapvault.processor import output_paths, process, valid_name, validate
+from snapvault.processor import load_config, process, valid_name, validate
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = b"image bytes"
@@ -132,7 +132,7 @@ def test_obsidian_template(repo):
         "arac": "android", "ek_urller": ["attachments/a1b2c3d4/image.png"],
     }
     assert "## Neden" in note and "Remember this" in note
-    assert "## Dosyalar" in note and "![image.png]" in note
+    assert "## Dosyalar" in note and r"![image\.png]" in note
 
 
 def test_default_template_with_yaml_special_characters(repo):
@@ -142,7 +142,7 @@ def test_default_template_with_yaml_special_characters(repo):
     metadata = yaml.safe_load(note.split("---", 2)[1])
     assert metadata["title"] == "Hello: world"
     assert metadata["source_type"] == "text"
-    assert "# Hello: world" in note
+    assert r"# Hello\: world" in note
 
 
 def test_invalid_checksum(repo):
@@ -556,7 +556,7 @@ def test_one_invalid_capture_does_not_block_valid_one(repo):
 def test_missing_field_message(repo):
     folder = capture(repo, remove=("created_at",))
     assert process(repo) == 1
-    assert "created_at" in error_text(folder)
+    assert r"created\_at" in error_text(folder)
 
 
 def test_oversized_manifest_rejected(repo):
@@ -626,8 +626,8 @@ def test_user_and_extractor_text_cannot_inject_html_or_unsafe_links(repo):
     assert "<script" not in body and "<img" not in body and "<b>" not in body
     assert "javascript:" not in body and "data:text" not in body
     assert "&lt;script" in body
-    assert "[x](#)" in body and "[ref]: #" in body
-    assert "&lt;b>x.png" in body
+    assert r"\[x\]\(" in body and r"\[ref\]\:" in body
+    assert r"&lt;b&gt;x\.png" in body
     assert yaml.safe_load(note.split("---", 2)[1])["title"].startswith("<script>")
 
 
@@ -751,15 +751,10 @@ def test_required_fields_are_enforced(repo, key):
     assert error_text(folder)
 
 
-def test_output_paths_follow_configuration(repo):
-    assert output_paths(repo) == [
-        "notes", "notes/attachments", ".snapvault", "inbox", "processed"
-    ]
-    (repo / "snapvault.yml").write_text("notes_dir: docs/n\nattachments_dir: docs/a\n")
-    assert output_paths(repo)[:2] == ["docs/n", "docs/a"]
+def test_output_configuration_rejects_protected_directory(repo):
     (repo / "snapvault.yml").write_text("notes_dir: .github/workflows\n")
     with pytest.raises(ValueError, match="must not be inside"):
-        output_paths(repo)
+        load_config(repo)
 
 
 def test_schema_examples(repo):
@@ -794,3 +789,20 @@ def test_pending_symlink_rejected(repo, outside):
     assert process(repo) == 1
     assert folder.exists()
     assert pending.is_symlink()
+
+
+def test_rollback_continues_when_created_file_disappears(repo, monkeypatch):
+    folder = capture(repo, attachment=True, names=("one.png", "two.png"))
+    real = processor.atomic_write
+
+    def failing(path, content, root, exclusive=False):
+        if path.name == "a1b2c3d4.md":
+            (repo / "notes/attachments/a1b2c3d4/one.png").unlink()
+            raise OSError("original failure")
+        return real(path, content, root, exclusive)
+
+    monkeypatch.setattr(processor, "atomic_write", failing)
+    assert process(repo) == 1
+    assert "original failure" in error_text(folder)
+    assert not (repo / "notes/attachments/a1b2c3d4/two.png").exists()
+    assert not list((repo / ".snapvault/processed").glob("*.pending"))

@@ -13,6 +13,7 @@ extractors use 100). Use the injected context for HTTP requests.
 from urllib.parse import urlsplit
 
 from snapvault.models import Note
+from snapvault.render import Link, Paragraph, Text
 
 PRIORITY = 20
 
@@ -31,19 +32,21 @@ def extract(capture, ctx):
         title, description = data["title"], data["description"]
         if not isinstance(title, str) or not isinstance(description, str):
             raise ValueError("unexpected field types")
-        return Note(title, description)
+        return Note(title, [Paragraph([Text(description)])])
     except (OSError, ValueError, KeyError, TypeError):
         # Expected network and data problems only: let real bugs surface.
-        return Note(url, f"[Open source]({url})")
+        return Note(url, [Paragraph([Link("Open source", url)])])
 ```
 
 `ctx.get` only fetches public HTTP(S) hosts, follows at most five redirects and
 stops after 5 MB or 30 seconds. Violations raise an `OSError` subclass, so the
 fallback above handles them. Never trust API field types: check them before
-building a Note. The processor escapes raw HTML and unsafe link schemes in
-titles and bodies, so extractors return plain text or Markdown.
+building a Note. Use typed blocks and inline nodes from snapvault.render.
+Text holds literal user or API text, and Link holds a label and a URL.
+The renderer escapes text and validates destinations. Raw Markdown strings
+are rejected as note bodies.
 
-Return a Note with a title, Markdown body, optional metadata dictionary and
+Return a Note with a title, list of blocks, optional metadata dictionary and
 attachment names. The processor preserves manifest attachments for all
 extractors. Add a representative anonymized fixture under tests/fixtures and
 a test exercising matches, successful extraction and HTTP failure using a fake

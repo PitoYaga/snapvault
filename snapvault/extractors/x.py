@@ -2,6 +2,7 @@ import re
 from urllib.parse import urlsplit
 
 from snapvault.models import Note
+from snapvault.render import Link, Paragraph, Text
 
 PRIORITY = 10
 
@@ -14,7 +15,7 @@ def matches(capture):
 
 def extract(capture, ctx):
     url = capture["url"]
-    fallback = Note(url, f"[Open post]({url})")
+    fallback = Note(url, [Paragraph([Link("Open post", url)])])
     match = re.search(r"/status/(\d+)", urlsplit(url).path)
     if not match:
         return fallback
@@ -26,7 +27,7 @@ def extract(capture, ctx):
         if not all(isinstance(value, str) for value in (name, text)) or not name.strip():
             return fallback
         screen_name = author.get("screen_name", "")
-        return Note(f"Post by {name}", text, {
+        return Note(f"Post by {name}", [Paragraph([Text(text)])], {
             "author": screen_name if isinstance(screen_name, str) else ""
         })
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

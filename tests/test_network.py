@@ -6,6 +6,7 @@ import requests
 
 from snapvault.extractors import extract
 from snapvault.models import Context, FetchError, check_public_url
+from snapvault.render import render_blocks
 
 
 class Resp:
@@ -270,7 +271,7 @@ def serve(tmp_path, url, payload):
 def test_youtube_survives_malformed_api_data(tmp_path, payload):
     note, name = serve(tmp_path, "https://youtu.be/example", payload)
     assert name == "youtube"
-    assert isinstance(note.title, str) and isinstance(note.body_markdown, str)
+    assert isinstance(note.title, str) and isinstance(note.blocks, list)
     assert isinstance(note.metadata["channel"], str)
     if isinstance(payload, dict) and payload.get("title") == "T":
         assert note.title == "T" and note.metadata["channel"] == ""
@@ -292,7 +293,7 @@ def test_x_survives_malformed_api_data(tmp_path, payload):
     note, name = serve(tmp_path, url, payload)
     assert name == "x"
     assert note.title == url
-    assert url in note.body_markdown
+    assert url in render_blocks(note.blocks)
 
 
 def test_x_ignores_non_string_screen_name(tmp_path):
@@ -313,8 +314,8 @@ def test_article_decodes_character_references_as_text(tmp_path):
             b"<script>hidden</script>")
     note, name = serve(tmp_path, "https://example.org/story", html)
     assert name == "article"
-    assert "<script>alert(1)</script> ok" in note.body_markdown
-    assert "hidden" not in note.body_markdown
+    assert r"&lt;script&gt;alert\(1\)&lt;\/script&gt; ok" in render_blocks(note.blocks)
+    assert "hidden" not in render_blocks(note.blocks)
 
 
 def test_real_adapter_pins_address_and_does_not_read_redirect(tmp_path, monkeypatch):
@@ -337,3 +338,34 @@ def test_real_adapter_pins_address_and_does_not_read_redirect(tmp_path, monkeypa
     assert first.closed
     assert calls[0][:3] == ("example.org", "https://93.184.216.34/", "example.org")
     assert calls[1][:3] == ("other.example", "https://8.8.8.8/next", "other.example")
+
+
+def test_pinned_fallback_and_cross_origin_headers(tmp_path, monkeypatch):
+    calls = []
+
+    def send(adapter, request, **kwargs):
+        calls.append(request)
+        if len(calls) == 1:
+            raise requests.ConnectionError("IPv6 unavailable")
+        if len(calls) == 2:
+            return redirect("https://other.example/")
+        return Resp(chunks=(b"ok",))
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    resolver = resolver_for({"example.org": ["2606:4700::1111", "8.8.8.8"],
+                             "other.example": ["1.1.1.1"]})
+    session = requests.Session()
+    session.headers["X-Session-Token"] = "private"
+    ctx = Context(tmp_path, session, resolver)
+    assert ctx.get("https://example.org/", headers={"Authorization": "private"}).text == "ok"
+    assert [request.url for request in calls] == [
+        "https://[2606:4700::1111]/", "https://8.8.8.8/", "https://1.1.1.1/",
+    ]
+    assert calls[1].headers["Authorization"] == "private"
+    assert "Authorization" not in calls[2].headers
+    assert "X-Session-Token" not in calls[2].headers
+
+
+def test_session_without_resolver_has_clear_error(tmp_path):
+    with pytest.raises(FetchError, match="resolver is required"):
+        Context(tmp_path, requests.Session()).get("https://example.org/")
