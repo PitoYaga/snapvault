@@ -1,0 +1,123 @@
+package com.ironcoreapps.snapvault
+
+import android.content.Intent
+import android.os.Bundle
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import com.ironcoreapps.snapvault.core.Format
+import com.ironcoreapps.snapvault.core.IncomingCopier
+import com.ironcoreapps.snapvault.core.LOG_TAG
+import com.ironcoreapps.snapvault.core.UploadWorker
+import com.ironcoreapps.snapvault.data.QueueRecord
+import com.ironcoreapps.snapvault.data.QueueStore
+import com.ironcoreapps.snapvault.ui.ShareScreen
+import com.ironcoreapps.snapvault.ui.SnapvaultTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Target of the share sheet. Copies the shared content into our own storage right away (the
+ * share's read permission is not durable), shows the optional "reason" field and queues the capture.
+ */
+class ShareActivity : ComponentActivity() {
+
+    private var preparing by mutableStateOf(true)
+    private var incoming by mutableStateOf<IncomingCopier.Incoming?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            SnapvaultTheme {
+                ShareScreen(
+                    preparing = preparing,
+                    incoming = incoming,
+                    save = ::save,
+                    cancel = { finish() },
+                )
+            }
+        }
+        read(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        read(intent)
+    }
+
+    /**
+     * Removes cache copies when the user cancels or after saving. `isFinishing` keeps them across a
+     * configuration change, when the screen is rebuilt and still needs them. After a process death
+     * `onDestroy` never runs; [IncomingCopier.sweep] cleans those leftovers.
+     */
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) IncomingCopier.discard(incoming)
+    }
+
+    private fun read(intent: Intent) {
+        preparing = true
+        // Diagnostics: what did the share actually contain (types only, never the content).
+        Log.d(LOG_TAG, "share intent: action=${intent.action} type=${intent.type} extras=" +
+            intent.extras?.keySet()?.joinToString().orEmpty())
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { IncomingCopier.read(applicationContext, intent) } }
+            incoming = result.getOrNull()
+            result.getOrNull()?.errors?.forEach { Log.w(LOG_TAG, "read problem: $it") }
+            preparing = false
+            result.exceptionOrNull()?.let {
+                Log.w(LOG_TAG, "content could not be read", it)
+                Toast.makeText(
+                    this@ShareActivity,
+                    getString(R.string.toast_content_unreadable, it.message.orEmpty()),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    /** The sharing app, when Android tells us (`android-app://<package>`). The package name is used as the label. */
+    private fun sourceApp(): String? {
+        val ref = referrer ?: return null
+        if (ref.scheme != "android-app") return null
+        val pkg = ref.host?.takeIf { it.isNotBlank() && it != packageName } ?: return null
+        return runCatching {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+    }
+
+    private fun save(reason: String) {
+        val content = incoming ?: return
+        preparing = true
+        val record = QueueRecord.newCapture(
+            text = content.text,
+            title = content.title ?: content.parts.firstOrNull()?.name
+                ?: if (content.url == null) Format.titleFromText(content.text) else null,
+            note = reason,
+            sourceApp = sourceApp(),
+            drafts = content.parts.map { it.toDraft() },
+        )
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { QueueStore(applicationContext).add(record) } }
+            preparing = false
+            if (result.isSuccess) {
+                Toast.makeText(this@ShareActivity, R.string.toast_saved, Toast.LENGTH_SHORT).show()
+                UploadWorker.start(applicationContext) // offline: WorkManager waits for a connection
+                finish()
+            } else {
+                Toast.makeText(
+                    this@ShareActivity,
+                    getString(R.string.toast_save_failed, result.exceptionOrNull()?.message.orEmpty()),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+}

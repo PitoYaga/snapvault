@@ -1,0 +1,166 @@
+package com.ironcoreapps.snapvault.core
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import com.ironcoreapps.snapvault.R
+import com.ironcoreapps.snapvault.data.FileDraft
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Reads shared content and copies it into our own storage **immediately**: the temporary
+ * `content://` read permission of a share is not durable and disappears when the sharing app
+ * revokes it or the process restarts.
+ */
+object IncomingCopier {
+
+    data class Part(val file: File, val name: String, val mime: String, val size: Long) {
+        fun toDraft() = FileDraft(file.absolutePath, name, mime, size)
+    }
+
+    data class Incoming(
+        val text: String?,
+        val title: String?,
+        val parts: List<Part>,
+        val errors: List<String>,
+    ) {
+        val isEmpty: Boolean get() = text.isNullOrBlank() && parts.isEmpty()
+        val url: String? get() = com.ironcoreapps.snapvault.data.QueueRecord.extractUrl(text)
+    }
+
+    fun read(context: Context, intent: Intent): Incoming {
+        // PROCESS_TEXT (selected-text toolbar) has its own extra instead of EXTRA_TEXT.
+        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT))
+            ?.toString()?.takeIf { it.isNotBlank() }
+        val title = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()?.takeIf { it.isNotBlank() }
+            ?: intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
+
+        val dir = incomingDir(context)
+        val parts = ArrayList<Part>()
+        val errors = ArrayList<String>()
+        streamUris(intent).forEach { uri ->
+            try {
+                parts += copyShared(context, uri, dir)
+            } catch (e: Exception) {
+                errors += context.getString(
+                    R.string.err_copy_failed,
+                    uri.lastPathSegment ?: "?",
+                    e.message ?: e.javaClass.simpleName,
+                )
+            }
+        }
+        return Incoming(text, title, parts, errors)
+    }
+
+    /**
+     * Copies a picker result. [pdfOnly] selects the document picker (PDF) vs the media picker
+     * (image/video); a PDF is refused while copying once it exceeds [limitBytes].
+     */
+    fun copyPicked(context: Context, uri: Uri, pdfOnly: Boolean, limitBytes: Long): Part {
+        val name = displayName(context, uri)
+        val providerMime = context.contentResolver.getType(uri)
+        val target = File(incomingDir(context), UUID.randomUUID().toString() + "-" + AttachmentNames.sanitize(name))
+        try {
+            return context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
+                input.mark(8)
+                val signature = ByteArray(5)
+                var n = 0
+                while (n < signature.size) {
+                    val read = input.read(signature, n, signature.size - n)
+                    if (read <= 0) break
+                    n += read
+                }
+                input.reset()
+                val fromName = MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase(Locale.ROOT))
+                    ?: mimeFromName(name)
+                val mime = AttachmentStream.mime(providerMime, fromName, n == 5 && signature.contentEquals("%PDF-".toByteArray()))
+                val accepted = if (pdfOnly) mime == "application/pdf" else mime.startsWith("image/") || mime.startsWith("video/")
+                if (!accepted) throw AttachmentStream.UnsupportedType()
+                target.outputStream().use { AttachmentStream.copy(input, it, if (mime == "application/pdf") limitBytes else null) }
+                if (target.length() == 0L) throw IllegalArgumentException("Empty file")
+                Part(target, name, mime, target.length())
+            } ?: throw IllegalStateException("could not open stream")
+        } catch (e: Exception) {
+            target.delete()
+            throw e
+        }
+    }
+
+    /** Deletes the cache copies of an incoming share that was dismissed (saved ones were moved already). */
+    fun discard(incoming: Incoming?) {
+        incoming?.parts?.forEach { it.file.delete() }
+    }
+
+    /**
+     * Sweeps orphaned copies left by a process death or a screen left open. Saved captures were moved
+     * into the queue, so anything older than [maxAgeHours] here is garbage; fresh files are kept
+     * because a large copy in progress has a recent modification time.
+     */
+    fun sweep(context: Context, maxAgeHours: Long = 6): Int {
+        val threshold = System.currentTimeMillis() - maxAgeHours * 60L * 60L * 1000L
+        var deleted = 0
+        incomingDir(context).listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() < threshold && f.delete()) deleted++
+        }
+        return deleted
+    }
+
+    fun mimeFromName(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "heic", "heif" -> "image/heic"
+        "bmp" -> "image/bmp"
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "3gp" -> "video/3gpp"
+        "pdf" -> "application/pdf"
+        "txt", "md" -> "text/plain"
+        else -> "application/octet-stream"
+    }
+
+    private fun incomingDir(context: Context): File = File(context.cacheDir, "incoming").apply { mkdirs() }
+
+    // Raw read on purpose: that is the only way to tell Uri from ArrayList<Uri>; the typed
+    // getters are deprecated on API 33+ and warn on a type mismatch.
+    @Suppress("DEPRECATION")
+    private fun streamUris(intent: Intent): List<Uri> {
+        val uris = ArrayList<Uri>()
+        when (val raw = intent.extras?.get(Intent.EXTRA_STREAM)) {
+            is Uri -> uris += raw
+            is ArrayList<*> -> raw.forEach { if (it is Uri) uris += it }
+            else -> Unit
+        }
+        return uris.distinct()
+    }
+
+    private fun copyShared(context: Context, uri: Uri, dir: File): Part {
+        val name = displayName(context, uri)
+        val mime = context.contentResolver.getType(uri) ?: mimeFromName(name)
+        val target = File(dir, UUID.randomUUID().toString().take(8) + "-" + AttachmentNames.sanitize(name))
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output) }
+        } ?: throw IllegalStateException("could not open stream")
+        return Part(target, name, mime, target.length())
+    }
+
+    private fun displayName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (i >= 0) c.getString(i)?.takeIf { it.isNotBlank() }?.let { return it }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "file"
+    }
+}

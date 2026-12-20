@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">snapvault</string>
+    <string name="process_text_label">snapvault\'a gönder</string>
+
+    <string name="action_save">Kaydet</string>
+    <string name="action_cancel">Vazgeç</string>
+    <string name="action_back">Geri</string>
+    <string name="action_delete">Sil</string>
+    <string name="action_retry">Tekrar dene</string>
+    <string name="action_send_now">Şimdi gönder</string>
+    <string name="action_settings">Ayarlar</string>
+    <string name="action_refresh">Yenile</string>
+    <string name="loading">Yükleniyor…</string>
+
+    <string name="filter_show_all">Hepsini göster</string>
+    <string name="filter_unsent_only">Yalnız gönderilmemişler</string>
+    <string name="fab_note">Not</string>
+    <string name="summary_queued">%1$d kuyrukta</string>
+    <string name="summary_failed">" · %1$d hatalı"</string>
+    <string name="summary_in_repo">" · %1$d depoda"</string>
+    <string name="hint_not_configured">Depo veya token eksik — Ayarlar\'ı aç (gönderim kapalı).</string>
+    <string name="hint_errors">Hatalı kayıtta \"Tekrar dene\" var; silersen kayıt kaybolur.</string>
+    <string name="hint_sending">Gönderiliyor — uzun videonun küçültülmesi birkaç dakika sürebilir; bildirimden izleyebilirsin.</string>
+    <string name="hint_queued">Gönderim arka planda yapılır; internet yoksa kayıtlar sırada bekler.</string>
+    <string name="hint_all_sent">Hepsi depoda. Gönderilen kayıtlar salt okunur; ayrıntı için dokun.</string>
+    <string name="filter_banner">Filtre: yalnız gönderilmemişler (%1$d/%2$d)</string>
+    <string name="no_unsent">Gönderilmemiş kayıt yok.</string>
+    <string name="empty_title">Kuyruk boş</string>
+    <string name="empty_body">Bir şey paylaşıp snapvault\'u seç ya da sağ alttaki Not\'a dokun.</string>
+    <string name="empty_not_configured">Kayıt göndermek için sağ üstteki Ayarlar\'dan depo ve token gir.</string>
+    <string name="record_default_title">Kayıt</string>
+    <string name="label_note">Not: %1$s</string>
+    <string name="processing_failed">İşleme başarısız — inbox/%1$s içindeki ERROR.md\'ye bak</string>
+
+    <string name="status_queued">Kuyrukta</string>
+    <string name="status_sending">Gönderiliyor</string>
+    <string name="status_error">Hata</string>
+    <string name="status_in_repo">Depoda</string>
+
+    <string name="type_text">metin</string>
+    <string name="type_image">görsel</string>
+    <string name="type_video">video</string>
+    <string name="type_audio">ses</string>
+    <string name="type_pdf">PDF</string>
+    <string name="type_file">dosya</string>
+
+    <string name="detail_title">Kayıt</string>
+    <string name="detail_id">Kimlik</string>
+    <string name="detail_created">Oluşturma</string>
+    <string name="detail_uploaded">Gönderildi</string>
+    <string name="detail_attempts">Deneme</string>
+    <string name="detail_section_title">Başlık</string>
+    <string name="detail_section_link">Bağlantı</string>
+    <string name="detail_section_text">Metin</string>
+    <string name="detail_section_note">Not</string>
+    <string name="detail_files">Dosyalar (%1$d)</string>
+    <string name="detail_files_removed">Dosyalar gönderilince telefondan silindi; kopyası depoda.</string>
+    <string name="explain_pending">Telefonda sırada bekliyor; bağlantı gelince gider.</string>
+    <string name="explain_sending">Şu an gönderiliyor.</string>
+    <string name="explain_sent">Deponun inbox/ klasöründe. GitHub Action bunu nota çevirir.</string>
+    <string name="explain_error">Gönderilemedi. Listeden \"Tekrar dene\".</string>
+
+    <string name="note_title">Yeni not</string>
+    <string name="note_attach">Ek dosya seç</string>
+    <string name="note_copying">Ekler kopyalanıyor…</string>
+    <string name="note_attachments">Ekler (%1$d)</string>
+    <string name="note_remove">Kaldır</string>
+    <string name="note_hint">Aklındakini yaz…</string>
+    <string name="attach_dialog_title">Ek dosya</string>
+    <string name="attach_dialog_text">Görsel ve videoları galeriden, PDF\'leri dosyalardan seç.</string>
+    <string name="attach_gallery">Galeri</string>
+    <string name="attach_pdf">PDF dosyaları</string>
+
+    <string name="share_title">snapvault\'a kaydet</string>
+    <string name="share_preparing">İçerik hazırlanıyor…</string>
+    <string name="share_nothing">Paylaşılan içerik bulunamadı.</string>
+    <string name="share_reason_label">Neden kaydediyorsun? (boş bırakılabilir)</string>
+
+    <string name="settings_title">Ayarlar</string>
+    <string name="settings_repo">Depo (owner/repo)</string>
+    <string name="settings_branch">Dal (branch)</string>
+    <string name="settings_token">Fine-grained token</string>
+    <string name="settings_token_hint">Android Keystore ile şifrelenerek saklanır.</string>
+    <string name="settings_token_keep">Kayıtlı bir token var. Değiştirmeyeceksen boş bırak.</string>
+    <string name="settings_max_mb">En büyük dosya boyutu (MB)</string>
+    <string name="settings_test">Bağlantıyı sına</string>
+    <string name="settings_testing">Sınanıyor…</string>
+    <string name="settings_invalid_repo">Depoyu owner/repo biçiminde gir.</string>
+    <string name="settings_invalid_branch">Geçerli bir dal adı değil.</string>
+    <string name="settings_need_token">Önce bir token gir.</string>
+    <string name="how_title">Nasıl çalışır</string>
+    <string name="how_flow">Paylaşım kuyruğa düşer ve arka planda deponun inbox/ klasörüne gönderilir: önce ekler, sonra capture.json, en son boş bir READY dosyası. Gerisini GitHub Action yapar.</string>
+    <string name="how_limit">Dosya sınırı: dosya başına %1$s (%2$d MB). Daha büyük görsel ve videolar göndermeden önce küçültülür.</string>
+    <string name="how_queue">Kuyruktaki kayıtlar sen silene kadar durur.</string>
+    <string name="test_ok">%1$s deposuna bağlanıldı — yazma izni doğrulandı.</string>
+    <string name="test_read_only">Depo bulundu ama bu hesabın yalnız okuma izni var.</string>
+    <string name="test_unverified">Depoya ulaşıldı ama yazma izni doğrulanamadı.</string>
+    <string name="test_branch_missing">Depo bulundu ama \"%1$s\" dalı yok.</string>
+
+    <string name="toast_saved">Kaydedildi — gönderim için sırada</string>
+    <string name="toast_note_saved">Not kaydedildi — gönderim için sırada</string>
+    <string name="toast_note_failed">Not kaydedilemedi: %1$s</string>
+    <string name="toast_save_failed">Kaydedilemedi: %1$s</string>
+    <string name="toast_send_queued">Gönderim kuyruğa alındı</string>
+    <string name="toast_settings_saved">Kaydedildi — bekleyen kayıtlar gönderiliyor</string>
+    <string name="toast_configure_first">Önce Ayarlar\'dan depo ve token gir</string>
+    <string name="toast_content_unreadable">İçerik okunamadı: %1$s</string>
+
+    <string name="err_pdf_too_large">PDF %1$s sınırını aşıyor ve küçültülemiyor; eklenmedi.</string>
+    <string name="err_unsupported">Desteklenmeyen dosya türü; eklenmedi.</string>
+    <string name="err_unreadable">Seçilen dosya okunamadı; eklenmedi.</string>
+    <string name="err_copy_failed">Kopyalanamadı (%1$s): %2$s</string>
+
+    <string name="err_bad_token">GitHub token\'ı reddetti (401). Yeni bir fine-grained token oluşturup Ayarlar\'a yapıştır.</string>
+    <string name="err_forbidden">Token bu depoya yazamıyor (403). Contents: Read and write izni gerekli.</string>
+    <string name="err_not_found">Depo ya da dal bulunamadı (404), veya token depoya erişemiyor. Ayarlar\'ı kontrol et.</string>
+    <string name="err_too_large">Bir dosya boyut sınırını aşıyor ve küçültülemedi: %1$s</string>
+    <string name="err_rejected">GitHub gönderimi reddetti: %1$s</string>
+    <string name="err_prepare_failed">Bir ek hazırlanamadı: %1$s</string>
+    <string name="err_network">Ağ sorunu — kendiliğinden yeniden denenecek: %1$s</string>
+    <string name="err_server">GitHub\'da sorun var — kendiliğinden yeniden denenecek (%1$s)</string>
+    <string name="err_conflict">Commit sırasında çakışma — kendiliğinden yeniden denenecek (%1$s)</string>
+    <string name="err_rate_limited">GitHub hız sınırına takıldı — kendiliğinden yeniden denenecek.</string>
+
+    <string name="notif_channel_name">Gönderim</string>
+    <string name="notif_channel_description">Küçültme ve gönderim sürerken bilgilendirir.</string>
+    <string name="notif_title">snapvault gönderiyor</string>
+    <string name="notif_preparing">Sıradaki kayıt hazırlanıyor</string>
+    <string name="notif_shrinking">Küçültülüyor</string>
+</resources>

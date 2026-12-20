@@ -1,0 +1,141 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">snapvault</string>
+    <string name="process_text_label">Send to snapvault</string>
+
+    <!-- Common -->
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_back">Back</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_send_now">Send now</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="loading">Loading…</string>
+
+    <!-- Queue screen -->
+    <string name="filter_show_all">Show all</string>
+    <string name="filter_unsent_only">Only unsent</string>
+    <string name="fab_note">Note</string>
+    <string name="summary_queued">%1$d queued</string>
+    <string name="summary_failed">" · %1$d failed"</string>
+    <string name="summary_in_repo">" · %1$d in repo"</string>
+    <string name="hint_not_configured">Repository or token missing — open Settings (sending is off).</string>
+    <string name="hint_errors">A failed capture has \"Retry\"; deleting it discards it.</string>
+    <string name="hint_sending">Sending — shrinking a long video can take a few minutes; follow it in the notification.</string>
+    <string name="hint_queued">Uploads run in the background; offline captures wait in the queue.</string>
+    <string name="hint_all_sent">Everything is in the repository. Uploaded captures are read-only; tap one for details.</string>
+    <string name="filter_banner">Filter: only unsent (%1$d/%2$d)</string>
+    <string name="no_unsent">Nothing unsent.</string>
+    <string name="empty_title">The queue is empty</string>
+    <string name="empty_body">Share something and pick snapvault, or tap Note at the bottom right.</string>
+    <string name="empty_not_configured">To send captures, open Settings (top right) and enter the repository and token.</string>
+    <string name="record_default_title">Capture</string>
+    <string name="label_note">Note: %1$s</string>
+    <string name="processing_failed">Processing failed — see ERROR.md in inbox/%1$s</string>
+
+    <string name="status_queued">Queued</string>
+    <string name="status_sending">Sending</string>
+    <string name="status_error">Error</string>
+    <string name="status_in_repo">In repo</string>
+
+    <string name="type_text">text</string>
+    <string name="type_image">image</string>
+    <string name="type_video">video</string>
+    <string name="type_audio">audio</string>
+    <string name="type_pdf">PDF</string>
+    <string name="type_file">file</string>
+
+    <!-- Detail screen -->
+    <string name="detail_title">Capture</string>
+    <string name="detail_id">ID</string>
+    <string name="detail_created">Created</string>
+    <string name="detail_uploaded">Uploaded</string>
+    <string name="detail_attempts">Attempts</string>
+    <string name="detail_section_title">Title</string>
+    <string name="detail_section_link">Link</string>
+    <string name="detail_section_text">Text</string>
+    <string name="detail_section_note">Note</string>
+    <string name="detail_files">Files (%1$d)</string>
+    <string name="detail_files_removed">The files were removed from the phone after the upload; the copy is in the repository.</string>
+    <string name="explain_pending">Waiting on this phone; it goes out when there is a connection.</string>
+    <string name="explain_sending">Uploading right now.</string>
+    <string name="explain_sent">In the repository\'s inbox/. The GitHub Action turns it into a note.</string>
+    <string name="explain_error">Not uploaded. Use \"Retry\" in the list.</string>
+
+    <!-- Note screen -->
+    <string name="note_title">New note</string>
+    <string name="note_attach">Attach file</string>
+    <string name="note_copying">Copying attachments…</string>
+    <string name="note_attachments">Attachments (%1$d)</string>
+    <string name="note_remove">Remove</string>
+    <string name="note_hint">Write what is on your mind…</string>
+    <string name="attach_dialog_title">Attach file</string>
+    <string name="attach_dialog_text">Pick images and videos from the gallery, PDFs from your files.</string>
+    <string name="attach_gallery">Gallery</string>
+    <string name="attach_pdf">PDF files</string>
+
+    <!-- Share screen -->
+    <string name="share_title">Save to snapvault</string>
+    <string name="share_preparing">Preparing content…</string>
+    <string name="share_nothing">No shared content found.</string>
+    <string name="share_reason_label">Why are you saving this? (optional)</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_repo">Repository (owner/repo)</string>
+    <string name="settings_branch">Branch</string>
+    <string name="settings_token">Fine-grained token</string>
+    <string name="settings_token_hint">Stored encrypted with the Android Keystore.</string>
+    <string name="settings_token_keep">A token is saved. Leave empty to keep it.</string>
+    <string name="settings_max_mb">Max file size (MB)</string>
+    <string name="settings_test">Test connection</string>
+    <string name="settings_testing">Testing…</string>
+    <string name="settings_invalid_repo">Enter the repository as owner/repo.</string>
+    <string name="settings_invalid_branch">That is not a valid branch name.</string>
+    <string name="settings_need_token">Enter a token first.</string>
+    <string name="how_title">How it works</string>
+    <string name="how_flow">A share is queued and uploaded in the background to inbox/ in your repository: attachments first, then capture.json, and an empty READY file last. The GitHub Action does the rest.</string>
+    <string name="how_limit">File size limit: %1$s per file (%2$d MB). Larger images and videos are shrunk before upload.</string>
+    <string name="how_queue">Queued captures stay until you delete them.</string>
+    <string name="test_ok">Connected to %1$s — push access confirmed.</string>
+    <string name="test_read_only">Repository found, but this account only has read access.</string>
+    <string name="test_unverified">Repository reachable, but push access could not be confirmed.</string>
+    <string name="test_branch_missing">Repository found, but the branch \"%1$s\" does not exist.</string>
+
+    <!-- Toasts -->
+    <string name="toast_saved">Saved — queued for upload</string>
+    <string name="toast_note_saved">Note saved — queued for upload</string>
+    <string name="toast_note_failed">Could not save the note: %1$s</string>
+    <string name="toast_save_failed">Could not save: %1$s</string>
+    <string name="toast_send_queued">Upload queued</string>
+    <string name="toast_settings_saved">Saved — sending queued captures</string>
+    <string name="toast_configure_first">Set the repository and token in Settings first</string>
+    <string name="toast_content_unreadable">Could not read the content: %1$s</string>
+
+    <!-- Attachment problems -->
+    <string name="err_pdf_too_large">The PDF is over the %1$s limit and cannot be shrunk; it was not attached.</string>
+    <string name="err_unsupported">Unsupported file type; it was not attached.</string>
+    <string name="err_unreadable">The selected file could not be read; it was not attached.</string>
+    <string name="err_copy_failed">Could not copy (%1$s): %2$s</string>
+
+    <!-- Upload errors -->
+    <string name="err_bad_token">GitHub rejected the token (401). Create a new fine-grained token and paste it in Settings.</string>
+    <string name="err_forbidden">The token is not allowed to write to this repository (403). It needs Contents: Read and write.</string>
+    <string name="err_not_found">Repository or branch not found (404), or the token cannot access it. Check Settings.</string>
+    <string name="err_too_large">A file is over the size limit and could not be shrunk: %1$s</string>
+    <string name="err_rejected">GitHub rejected the upload: %1$s</string>
+    <string name="err_prepare_failed">Could not prepare an attachment: %1$s</string>
+    <string name="err_network">Network problem — retrying automatically: %1$s</string>
+    <string name="err_server">GitHub is having trouble — retrying automatically (%1$s)</string>
+    <string name="err_conflict">Conflict while committing — retrying automatically (%1$s)</string>
+    <string name="err_rate_limited">Rate limited by GitHub — retrying automatically.</string>
+
+    <!-- Notification -->
+    <string name="notif_channel_name">Upload</string>
+    <string name="notif_channel_description">Shows progress while shrinking and uploading captures.</string>
+    <string name="notif_title">snapvault is uploading</string>
+    <string name="notif_preparing">Preparing the next capture</string>
+    <string name="notif_shrinking">Shrinking</string>
+</resources>
