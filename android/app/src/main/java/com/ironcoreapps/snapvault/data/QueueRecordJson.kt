@@ -25,6 +25,7 @@ object QueueRecordJson {
         m["sent_at"] = r.sentAt
         m["processing_failed"] = r.processingFailed
         m["target"] = r.target
+        m["target_ids"] = r.targetIds
         m["manifest_b64"] = r.manifestB64
         m["last_checked_at"] = r.lastCheckedAt
         m["files"] = r.files.map { f ->
@@ -82,6 +83,8 @@ object QueueRecordJson {
             sentAt = (m["sent_at"] as? Number)?.toLong(),
             processingFailed = m["processing_failed"] as? Boolean ?: false,
             target = m["target"] as? String,
+            targetIds = (m["target_ids"] as? Map<*, *>).orEmpty().entries
+                .mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }.toMap(),
             manifestB64 = m["manifest_b64"] as? String,
             lastCheckedAt = (m["last_checked_at"] as? Number)?.toLong() ?: 0L,
         )

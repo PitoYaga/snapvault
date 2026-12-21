@@ -57,7 +57,10 @@ class FakeTransport : GitHubTransport {
         }
         if (path in existing) return Reply.Http(200, "{}")
         val all = committed + existing + existingBytes.keys
-        if (all.any { it.startsWith("$path/") }) return Reply.Http(200, "[]") // a directory
+        val children = all.filter { it.startsWith("$path/") }.map { it.removePrefix("$path/").substringBefore('/') }
+        if (children.isNotEmpty()) { // a directory
+            return Reply.Http(200, Json.stringify(children.distinct().map { mapOf("name" to it) }))
+        }
         return Reply.Http(404, "{\"message\":\"Not Found\"}")
     }
 

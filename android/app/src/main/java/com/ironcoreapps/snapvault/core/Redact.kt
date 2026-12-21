@@ -5,7 +5,9 @@ object Redact {
 
     private const val MASK = "<redacted>"
     private val PATTERNS = listOf(
-        Regex("(?i)authorization\\s*[:=]\\s*\\S+(\\s+[A-Za-z0-9._~+/=-]{8,})?"),
+        // Header forms, also quoted as in JSON dumps. A cookie value runs to the end of the line.
+        Regex("(?i)authorization[\"']?\\s*[:=]\\s*[\"']?(?:(?:bearer|basic|token|digest)\\s+)?[^\\s\"',;]+"),
+        Regex("(?i)cookie[\"']?\\s*[:=]\\s*[\"']?[^\\r\\n\"']+"),
         Regex("(?i)\\b(bearer|token|basic)\\s+[A-Za-z0-9._~+/=-]{8,}"),
         Regex("\\bgh[pousr]_[A-Za-z0-9]{16,}"),
         Regex("\\bgithub_pat_[A-Za-z0-9_]{16,}"),

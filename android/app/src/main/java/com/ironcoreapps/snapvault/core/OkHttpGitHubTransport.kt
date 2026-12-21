@@ -34,7 +34,9 @@ class OkHttpGitHubTransport(
 
     override fun getContents(config: RepoConfig, path: String): Reply {
         val url = contentsUrl(config, path).newBuilder().addQueryParameter("ref", config.branch).build()
-        return execute(base(config, url).get().build())
+        // Read in full: `sha` and `size` decide whether an existing file is ours, and for files up to 1 MB the
+        // reply also carries the Base64 content. Larger files come back with an empty `content`.
+        return execute(base(config, url).get().build(), MAX_CONTENTS_BODY)
     }
 
     override fun getRepository(config: RepoConfig): Reply = execute(base(config, repoUrl(config).build()).get().build())
@@ -61,12 +63,12 @@ class OkHttpGitHubTransport(
         .header("X-GitHub-Api-Version", API_VERSION)
         .header("User-Agent", USER_AGENT)
 
-    private fun execute(request: Request): Reply = try {
+    private fun execute(request: Request, maxBody: Long = MAX_BODY): Reply = try {
         http.newCall(request).execute().use { response ->
             val limited = response.header("Retry-After") != null ||
                 response.header("X-RateLimit-Remaining") == "0"
-            // peekBody caps what is buffered; success bodies and file contents are not needed.
-            Reply.Http(response.code, response.peekBody(MAX_BODY).string(), limited)
+            // peekBody caps what is buffered; only getContents needs a whole body.
+            Reply.Http(response.code, response.peekBody(maxBody).string(), limited)
         }
     } catch (e: IOException) {
         Reply.NetworkError(Redact.scrub(e.message ?: e.javaClass.simpleName))
@@ -107,6 +109,9 @@ class OkHttpGitHubTransport(
         private const val API_VERSION = "2022-11-28"
         private const val USER_AGENT = "snapvault-android"
         private const val MAX_BODY = 16L * 1024
+
+        /** A 1 MB file is about 1.4 MB of Base64; directory listings fit too. */
+        private const val MAX_CONTENTS_BODY = 4L * 1024 * 1024
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

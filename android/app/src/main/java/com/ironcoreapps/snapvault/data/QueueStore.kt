@@ -1,6 +1,7 @@
 package com.ironcoreapps.snapvault.data
 
 import android.content.Context
+import com.ironcoreapps.snapvault.core.Json
 import com.ironcoreapps.snapvault.core.Redact
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
@@ -18,12 +19,15 @@ import java.nio.file.StandardCopyOption
  */
 class QueueStore(private val root: File) {
 
+    /** Test hook: called after each payload file was taken into staging (to simulate a process death). */
+    internal var onFileStaged: (File) -> Unit = {}
+
     constructor(context: Context) : this(File(context.filesDir, "queue"))
 
     /**
      * Persists the record and its payload files as one unit: everything is assembled in a staging
-     * folder and becomes visible through a single rename. A crash before that leaves the originals
-     * untouched (they are only deleted afterwards) and no half-built record.
+     * folder and becomes visible through a single rename. The record and the source paths are written
+     * to staging **before** any file moves, so [sweepStaging] can finish an add the process died in.
      */
     fun add(record: QueueRecord): QueueRecord = synchronized(LOCK) {
         root.mkdirs()
@@ -33,17 +37,21 @@ class QueueStore(private val root: File) {
         staging.deleteRecursively()
         check(staging.mkdirs()) { "could not create queue folder" }
         try {
-            val sources = ArrayList<File>()
             val stored = record.copy(
-                files = record.files.map { f ->
-                    val source = File(f.path)
-                    val inPlace = File(staging, source.name)
-                    if (!source.renameTo(inPlace)) source.copyTo(inPlace, overwrite = true) else Unit
-                    if (source.exists()) sources += source
-                    f.copy(path = File(finalDir, source.name).absolutePath)
-                },
+                files = record.files.map { f -> f.copy(path = File(finalDir, File(f.path).name).absolutePath) },
             )
+            val journal = File(staging, SOURCES_FILE)
+            journal.writeText(Json.stringify(record.files.map { it.path }), Charsets.UTF_8)
             writeRecordFile(File(staging, RECORD_FILE), stored)
+            val sources = ArrayList<File>()
+            for (f in record.files) {
+                val source = File(f.path)
+                val inPlace = File(staging, source.name)
+                if (!source.renameTo(inPlace)) source.copyTo(inPlace, overwrite = true)
+                if (source.exists()) sources += source
+                onFileStaged(inPlace)
+            }
+            journal.delete()
             moveAtomically(staging, finalDir)
             sources.forEach { it.delete() }
             stored
@@ -92,11 +100,47 @@ class QueueStore(private val root: File) {
         File(root, key).deleteRecursively()
     }
 
-    /** Removes staging folders a killed process left behind. */
+    /**
+     * Recovers staging folders a killed process left behind: the capture goes into the queue. Payload
+     * files are never deleted; only folders that hold none are removed. Returns the folders handled.
+     */
     fun sweepStaging(): Int = synchronized(LOCK) {
         (root.listFiles() ?: emptyArray())
             .filter { it.isDirectory && it.name.endsWith(STAGING_SUFFIX) }
-            .count { it.deleteRecursively() }
+            .count { runCatching { recover(it) }.getOrDefault(false) }
+    }
+
+    private fun recover(staging: File): Boolean {
+        val key = staging.name.removeSuffix(STAGING_SUFFIX)
+        val finalDir = File(root, key)
+        if (finalDir.exists()) return false
+        val record = read(staging)
+        if (record != null) {
+            // Finish the moves. A source that still exists wins over a possibly half-written copy.
+            val journal = File(staging, SOURCES_FILE)
+            val sources = if (journal.isFile) Json.parse(journal.readText(Charsets.UTF_8)) as List<*> else emptyList<Any>()
+            for (path in sources) {
+                val source = File(path as? String ?: continue)
+                if (!source.isFile) continue
+                val inPlace = File(staging, source.name)
+                if (!source.renameTo(inPlace)) {
+                    source.copyTo(inPlace, overwrite = true)
+                    source.delete()
+                }
+            }
+            journal.delete()
+            moveAtomically(staging, finalDir)
+            return true
+        }
+        // No usable record: queue whatever payload is there as a new file capture.
+        val orphans = staging.listFiles().orEmpty()
+            .filter { it.isFile && it.name != SOURCES_FILE && !it.name.startsWith(RECORD_FILE) }
+            .sortedBy { it.name }
+        if (orphans.isEmpty()) return staging.deleteRecursively()
+        val drafts = orphans.map { FileDraft(it.absolutePath, it.name, "application/octet-stream", it.length()) }
+        val rebuilt = QueueRecord.newCapture(null, orphans.first().name, "", null, drafts)
+        add(rebuilt)
+        return staging.deleteRecursively()
     }
 
     /** Claims the record for sending and counts the attempt. Null if it no longer exists. */
@@ -190,6 +234,7 @@ class QueueStore(private val root: File) {
     private companion object {
         const val RECORD_FILE = "record.json"
         const val STAGING_SUFFIX = ".adding"
+        const val SOURCES_FILE = "sources.json"
         const val MAX_DETAIL = 300
 
         /** One lock for the whole process, whichever component built the [QueueStore]. */

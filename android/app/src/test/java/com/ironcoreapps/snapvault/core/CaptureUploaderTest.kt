@@ -367,11 +367,113 @@ class CaptureUploaderTest {
     }
 
     @Test
-    fun aLegacyRecordWithoutATargetStartsOverToo() {
-        val record = twoFiles().copy(idChecked = true, files = twoFiles().files.map { it.copy(uploaded = true) })
-        val result = run(record)
-        assertTrue(result is CaptureUploader.Result.Done)
-        assertEquals(4, transport.attempts.size)
+    fun aLegacyRecordWithoutATargetIsBoundToTheCurrentOne() {
+        val r = twoFiles()
+        val record = r.copy(idChecked = true, files = r.files.map { it.copy(uploaded = true) })
+        transport.existingBytes["inbox/${r.dirName}/photo.jpg"] = byteArrayOf(1, 2, 3)
+        transport.existingBytes["inbox/${r.dirName}/paper.pdf"] = byteArrayOf(4, 5)
+        assertTrue(run(record) is CaptureUploader.Result.Done)
+        assertEquals("octo/vault@main", saved.target)
+        assertEquals(listOf("capture.json", "READY"), transport.attempts.map { it.path.substringAfterLast('/') })
+    }
+
+    @Test
+    fun aLegacySentFlagWithoutATargetPublishesNothing() {
+        val r = everythingButReady().copy(target = null, readyUploaded = true)
+        assertTrue(run(r) is CaptureUploader.Result.Done)
+        assertTrue(transport.attempts.isEmpty())
+    }
+
+    // ---- files vanishing before READY -------------------------------------------------------
+
+    @Test
+    fun readyIsWithheldAndTheMissingFileUploadedAgain() {
+        val record = twoFiles()
+        val photo = "inbox/${record.dirName}/photo.jpg"
+        // Deleted in the repository right after our manifest PUT.
+        transport.putHandler = { _, path ->
+            if (path.endsWith("capture.json")) transport.committed.remove(photo)
+            Reply.Http(201)
+        }
+        val first = run(record)
+        assertTrue(first is CaptureUploader.Result.Retry)
+        assertFalse(transport.attempts.any { it.path.endsWith("/READY") })
+        assertEquals(listOf(false, true), saved.files.map { it.uploaded })
+        assertTrue(saved.manifestUploaded)
+
+        transport.putHandler = { _, _ -> Reply.Http(201) }
+        assertTrue(run(saved) is CaptureUploader.Result.Done)
+        assertEquals(2, transport.attempts.count { it.path == photo })
+        assertTrue(transport.committed.last().endsWith("/READY"))
+    }
+
+    @Test
+    fun aVanishedManifestIsUploadedAgainBeforeReady() {
+        val record = everythingButReady()
+        val dir = "inbox/${record.dirName}"
+        transport.existingBytes["$dir/photo.jpg"] = byteArrayOf(1, 2, 3)
+        transport.existingBytes["$dir/paper.pdf"] = byteArrayOf(4, 5)
+        assertTrue(run(record) is CaptureUploader.Result.Retry)
+        assertFalse(saved.manifestUploaded)
+        assertTrue(transport.attempts.isEmpty())
+        assertTrue(run(saved) is CaptureUploader.Result.Done)
+        assertEquals(listOf("capture.json", "READY"), transport.attempts.map { it.path.substringAfterLast('/') })
+    }
+
+    @Test
+    fun anExistingReadyThatIsNotEmptyIsNotAccepted() {
+        val record = everythingButReady()
+        val dir = "inbox/${record.dirName}"
+        transport.existingBytes["$dir/READY"] = "x".toByteArray()
+        transport.putHandler = { _, _ -> Reply.Http(422, "{\"message\":\"already exists\"}") }
+        assertEquals(FailureKind.CONTENT_MISMATCH, (run(record) as CaptureUploader.Result.Failed).kind)
+    }
+
+    // ---- switching targets back and forth ---------------------------------------------------
+
+    private val other = TEST_CONFIG.copy(repo = "other")
+
+    /** Publishes to main, then moves to the other repository where the ID is taken and replaced. */
+    private fun publishedThenMoved(): QueueRecord {
+        transport.putHandler = { _, path -> if (path.endsWith("/READY")) Reply.Http(503) else Reply.Http(201) }
+        run(twoFiles())
+        transport.committed.clear() // the other repository is empty, except for that ID
+        transport.existing += ".snapvault/processed/a1b2c3d4.json"
+        CaptureUploader(transport, other, TEST_CLIENT) { "0badf00d" }.upload(saved) { saved = it }
+        assertEquals("0badf00d", saved.captureId)
+        assertEquals("a1b2c3d4", saved.targetIds["octo/vault@main"])
+        transport.existing.clear()
+        transport.committed.clear()
+        transport.attempts.clear()
+        transport.putHandler = { _, _ -> Reply.Http(201) }
+        return saved
+    }
+
+    @Test
+    fun returningToATargetWithReadySendsNothing() {
+        val record = publishedThenMoved()
+        transport.existing += "inbox/20260101T123000Z-a1b2c3d4/READY" // it had landed after all
+        val result = run(record) as CaptureUploader.Result.Done
+        assertEquals("a1b2c3d4", result.record.captureId)
+        assertTrue(result.record.readyUploaded)
+        assertTrue(transport.attempts.isEmpty())
+    }
+
+    @Test
+    fun returningToATargetThatProcessedItSendsNothing() {
+        val record = publishedThenMoved()
+        transport.existing += ".snapvault/processed/a1b2c3d4.json"
+        assertTrue(run(record) is CaptureUploader.Result.Done)
+        assertTrue(transport.attempts.isEmpty())
+    }
+
+    @Test
+    fun returningToAnUnpublishedTargetReusesItsId() {
+        val record = publishedThenMoved()
+        val result = run(record) as CaptureUploader.Result.Done
+        assertEquals("a1b2c3d4", result.record.captureId)
+        assertEquals("0badf00d", result.record.targetIds["octo/other@main"])
+        assertTrue(transport.attempts.all { it.path.startsWith("inbox/20260101T123000Z-a1b2c3d4/") })
     }
 
     // ---- ID collisions ----------------------------------------------------------------------
@@ -420,8 +522,10 @@ class CaptureUploaderTest {
     @Test
     fun readyIsNotWrittenAloneWhenTheFolderIsGoneAndNothingWasProcessed() {
         val result = run(everythingButReady())
-        assertEquals(FailureKind.CONTENT_MISMATCH, (result as CaptureUploader.Result.Failed).kind)
+        assertTrue(result is CaptureUploader.Result.Retry)
         assertTrue(transport.attempts.isEmpty())
+        assertTrue(saved.files.none { it.uploaded })
+        assertFalse(saved.manifestUploaded)
     }
 
     @Test

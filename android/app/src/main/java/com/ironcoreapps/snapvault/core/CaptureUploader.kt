@@ -19,8 +19,9 @@ import java.util.Base64
  * the manifest bytes are fixed and stored with the record before the first PUT.
  *
  * The upload flags belong to one target (`owner/repo@branch`); for any other target they are void and
- * the capture starts over. A file that "already exists" only counts as done when its git blob SHA and
- * size equal the local bytes.
+ * the capture starts over. The ID claimed in each target is remembered: returning to a target where the
+ * capture is already published (processed record or READY) sends nothing. A file that "already exists"
+ * only counts as done when its git blob SHA and size equal the local bytes.
  *
  * Pure Kotlin on top of [GitHubTransport]: unit-tested with a fake transport.
  */
@@ -67,9 +68,42 @@ class CaptureUploader(
             return failed(FailureKind.PREPARE_FAILED, "attachment ${it.name} was not prepared")
         }
 
-        // Flags only describe the target they were earned on.
+        // Flags only describe the target they were earned on. A record without one (older app) is bound
+        // to the current target as it is.
         val target = targetOf(config)
-        if (rec.target != target) save(resetFor(rec, target))
+        val previous = rec.target
+        if (previous == null) {
+            save(rec.copy(target = target))
+        } else if (previous != target) {
+            // An ID is only "claimed" in a target once it passed the collision check there.
+            val known = if (rec.idChecked) rec.targetIds + (previous to rec.captureId) else rec.targetIds
+            val earlierId = known[target]
+            if (earlierId == null) {
+                save(resetFor(rec, target).copy(targetIds = known))
+            } else {
+                val back = resetFor(rec, target).copy(targetIds = known, captureId = earlierId, idChecked = true)
+                val published = when (val p = probe("$PROCESSED_DIR/$earlierId.json")) {
+                    is Probe.Stop -> return stopOn(p.outcome)!!
+                    Probe.Exists -> true
+                    Probe.Missing -> when (val q = probe("$INBOX_DIR/${back.dirName}/$READY_NAME")) {
+                        is Probe.Stop -> return stopOn(q.outcome)!!
+                        Probe.Exists -> true
+                        Probe.Missing -> false
+                    }
+                }
+                if (published) {
+                    save(
+                        back.copy(
+                            files = back.files.map { it.copy(uploaded = true) },
+                            manifestUploaded = true,
+                            readyUploaded = true,
+                        ),
+                    )
+                    return Result.Done(rec)
+                }
+                save(back)
+            }
+        }
 
         // IDs are unique for the repository's lifetime, including after deletion: a folder in inbox/ or a
         // completion record in .snapvault/processed/ means the ID is taken. Only possible before the first PUT.
@@ -119,23 +153,38 @@ class CaptureUploader(
         }
 
         if (!rec.readyUploaded) {
-            // The reply to an earlier READY may have been lost while the Action already processed and removed
-            // the folder: READY alone must never be written into a folder that is gone.
-            when (val folder = probe("$INBOX_DIR/${rec.dirName}")) {
-                is Probe.Stop -> return stopOn(folder.outcome)!!
-                Probe.Exists -> Unit
-                Probe.Missing -> when (val marker = probe("$PROCESSED_DIR/${rec.captureId}.json")) {
+            // Last look right before READY: every required file must still be there. The reply to an earlier
+            // READY may have been lost while the Action already processed and removed the folder.
+            val listing = transport.getContents(config, "$INBOX_DIR/${rec.dirName}")
+            val present: Set<String>
+            if (listing is Reply.Http && listing.code == 404) {
+                when (val marker = probe("$PROCESSED_DIR/${rec.captureId}.json")) {
                     is Probe.Stop -> return stopOn(marker.outcome)!!
                     Probe.Exists -> {
                         save(rec.copy(readyUploaded = true)) // processed already: nothing left to publish
                         return Result.Done(rec)
                     }
-                    Probe.Missing -> return failed(
-                        FailureKind.CONTENT_MISMATCH,
-                        "inbox/${rec.dirName} disappeared before READY and no processed record exists",
+                    Probe.Missing -> present = emptySet()
+                }
+            } else {
+                stopOn(ErrorClassifier.classify(listing))?.let { return it }
+                present = namesIn((listing as Reply.Http).body)
+                    ?: return Result.Retry(rec, FailureKind.SERVER, "unreadable folder listing")
+            }
+            // With READY already there, the PUT below answers 422 and the empty blob is verified instead.
+            if (READY_NAME !in present) {
+                val missing = (rec.files.map { it.name } + MANIFEST_NAME).filterNot { it in present }.toSet()
+                if (missing.isNotEmpty()) {
+                    save(
+                        rec.copy(
+                            files = rec.files.map { if (it.name in missing) it.copy(uploaded = false) else it },
+                            manifestUploaded = MANIFEST_NAME !in missing,
+                        ),
                     )
+                    return Result.Retry(rec, FailureKind.CONFLICT, "files disappeared before READY; uploading again")
                 }
             }
+            // No `sha` is ever sent: this PUT can only create READY, never overwrite it.
             stopOn(publish(rec, READY_NAME, Payload.Bytes(ByteArray(0))))?.let { return it }
             save(rec.copy(readyUploaded = true))
         }
@@ -150,6 +199,11 @@ class CaptureUploader(
             else -> Probe.Stop(outcome)
         }
     }
+
+    /** Entry names of a Contents API directory listing; null if the body is not one. */
+    private fun namesIn(body: String): Set<String>? = runCatching {
+        (Json.parse(body) as List<*>).mapNotNull { (it as? Map<*, *>)?.get("name") as? String }.toSet()
+    }.getOrNull()
 
     private fun publish(rec: QueueRecord, name: String, payload: Payload): Outcome {
         val path = "$INBOX_DIR/${rec.dirName}/$name"

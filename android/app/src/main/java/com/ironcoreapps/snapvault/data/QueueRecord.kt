@@ -80,6 +80,8 @@ data class QueueRecord(
     val processingFailed: Boolean = false,
     /** `owner/repo@branch` the upload flags refer to; flags are void for any other target. */
     val target: String? = null,
+    /** Capture ID claimed per earlier target, so returning to one never publishes the capture twice. */
+    val targetIds: Map<String, String> = emptyMap(),
     /** Base64 of the exact `capture.json` bytes, fixed before the first PUT and reused by every retry. */
     val manifestB64: String? = null,
     /** Last time [ProcessingCheck][com.ironcoreapps.snapvault.core.ProcessingCheck] looked at this record (epoch s). */

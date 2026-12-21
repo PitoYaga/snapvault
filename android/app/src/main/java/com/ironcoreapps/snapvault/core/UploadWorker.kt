@@ -190,9 +190,14 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         const val WORK_NAME = "snapvault-upload"
         const val MAX_ATTEMPTS = 12
 
-        /** Enqueues the worker if anything is pending; appended behind a running one, restarts a stuck one. */
-        fun start(context: Context) {
-            val pending = QueueStore(context).pending().size
+        /**
+         * Recovers interrupted saves, then enqueues the worker if anything is pending. By default appended
+         * behind a running one (and restarts a stuck one); recovery passes KEEP so that it never piles up.
+         */
+        fun start(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE) {
+            val store = QueueStore(context)
+            store.sweepStaging()
+            val pending = store.pending().size
             if (pending == 0) return
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val request = OneTimeWorkRequestBuilder<UploadWorker>()
@@ -201,7 +206,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
             Log.d(LOG_TAG, "upload enqueued (pending=$pending)")
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, request)
         }
 
         /** "Retry" button: puts an errored capture back in the queue. */

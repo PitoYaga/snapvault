@@ -70,12 +70,40 @@ class QueueStoreTest {
     }
 
     @Test
-    fun staleStagingFoldersAreSweptAndNeverListed() {
+    fun orphanedStagingFilesAreQueuedNotDeleted() {
         File(root, "20260101T000000Z-deadbeef.adding").apply { mkdirs() }
-        File(root, "20260101T000000Z-deadbeef.adding/x").writeText("x")
+        File(root, "20260101T000000Z-deadbeef.adding/x").writeText("payload")
+        File(root, "20260101T000000Z-cafebabe.adding").apply { mkdirs() } // empty: just removed
         assertTrue(store.list().isEmpty())
-        assertEquals(1, store.sweepStaging())
-        assertTrue(root.listFiles().orEmpty().isEmpty())
+        assertEquals(2, store.sweepStaging())
+        val queued = store.list().single()
+        assertEquals("payload", File(queued.files.single().path).readText())
+        assertEquals(listOf(queued.key), root.list()!!.toList())
+    }
+
+    private class Death : Error()
+
+    @Test
+    fun anAddInterruptedByProcessDeathIsCompletedBySweep() {
+        for (diedAfter in 1..2) {
+            val record = capture(hex = "0000000$diedAfter", names = listOf("a.bin", "b.bin"))
+            val dying = QueueStore(root)
+            var staged = 0
+            dying.onFileStaged = { if (++staged == diedAfter) throw Death() }
+            try {
+                dying.add(record)
+                org.junit.Assert.fail("should have died")
+            } catch (_: Death) {
+            }
+            assertNull(store.get(record.key))
+
+            assertEquals(1, store.sweepStaging())
+            val recovered = store.get(record.key)!!
+            assertEquals("note", recovered.text)
+            assertEquals(listOf("data-a.bin", "data-b.bin"), recovered.files.map { File(it.path).readText() })
+            assertTrue(record.files.none { File(it.path).exists() })
+            assertEquals(3, File(root, record.key).list()!!.size)
+        }
     }
 
     @Test
@@ -156,9 +184,15 @@ class QueueStoreTest {
 
     @Test
     fun targetManifestAndCheckTimeSurviveTheDiskFormat() {
-        val stored = store.add(capture()).copy(target = "o/r@main", manifestB64 = "e30=", lastCheckedAt = 42)
+        val stored = store.add(capture()).copy(
+            target = "o/r@main",
+            targetIds = mapOf("o/s@main" to "0badf00d"),
+            manifestB64 = "e30=",
+            lastCheckedAt = 42,
+        )
         store.update(stored)
         val back = store.get(stored.key)!!
+        assertEquals(mapOf("o/s@main" to "0badf00d"), back.targetIds)
         assertEquals("o/r@main", back.target)
         assertEquals("e30=", back.manifestB64)
         assertEquals(42L, back.lastCheckedAt)
