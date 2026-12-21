@@ -33,6 +33,8 @@ CONTAINERS = {
 }
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 BLOCK_TAGS = CONTAINERS | HEADINGS | {"p", "pre", "blockquote", "ul", "ol"}
+MAX_DEPTH = 32  # open elements kept in the tree
+MAX_OVERFLOW = 256  # unclosed elements tracked beyond MAX_DEPTH before the page is rejected
 
 
 @dataclass
@@ -85,8 +87,11 @@ class ArticleParser(HTMLParser):
                 if ancestor == "li":
                     self.handle_endtag("li")
                     break
-        if self.overflow or len(self.stack) >= 32:
+        if self.overflow or len(self.stack) >= MAX_DEPTH:
             if tag not in VOID:
+                # The scans above walk this list, so an unbounded list is quadratic.
+                if len(self.overflow) >= MAX_OVERFLOW:
+                    raise ValueError("HTML nesting is too deep")
                 self.overflow.append(tag)
                 self.overflow_counts[tag] += 1
             return

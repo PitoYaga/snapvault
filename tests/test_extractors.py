@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,14 @@ class HTTP:
         if self.fixture is None:
             raise OSError("offline")
         return Response((FIXTURES / self.fixture).read_text())
+
+
+class StubHTTP:
+    def __init__(self, text):
+        self.text = text
+
+    def get(self, url, **kwargs):
+        return Response(self.text)
 
 
 @pytest.mark.parametrize("url,fixture,source,title,body", [
@@ -134,6 +143,27 @@ def test_article_depth_and_optional_end_tags():
     assert body.count("paragraph") == 40
     assert body.count("- item") == 40
     assert body.endswith("last")
+
+
+@pytest.mark.parametrize("flood", ["<h1>x</h1>", "<li>x", "<p>x"])
+def test_hostile_nesting_finishes_quickly_with_fallback(tmp_path, flood):
+    html = "<main>" + "<span>" * 9000 + flood * 9000
+    started = time.monotonic()
+    note, source = extract(
+        {"kind": "url", "url": "https://example.org/bad"}, Context(tmp_path, StubHTTP(html))
+    )
+    assert time.monotonic() - started < 2
+    assert source == "article"
+    assert note.warnings == ["parse failed: invalid article"]
+    assert "https://example.org/bad" in render_blocks(note.blocks)
+
+
+def test_moderate_overflow_still_parses():
+    _, body = parse_article(
+        "<main><p>kept</p>" + "<div>" * 40 + "<h1>x</h1>" * 100 + "</div>" * 40 + "<p>after</main>"
+    )
+    assert "kept" in body
+    assert body.endswith("after")
 
 
 def test_article_blocks_inside_wrappers():
