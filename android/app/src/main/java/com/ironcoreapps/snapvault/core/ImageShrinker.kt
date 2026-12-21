@@ -66,7 +66,7 @@ object ImageShrinker {
 
         if (quality == 0) {
             out.delete()
-            Log.w(LOG_TAG, "image could not be shrunk: ${source.name}")
+            Log.w(LOG_TAG, "image could not be shrunk")
             return Result(source, bytes, false, "")
         }
         val note = "${SizeMath.mb(bytes)} → ${SizeMath.mb(finalBytes)} · ${width}×$height · JPEG q$quality"

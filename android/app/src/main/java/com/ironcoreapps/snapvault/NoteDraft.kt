@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,6 +43,11 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
 
     fun attach(uris: List<Uri>, pdfOnly: Boolean) {
         if (!open || busy || uris.isEmpty()) return
+        val selected = uris.distinct()
+        if (!AttachmentStream.fitsAttachmentCount(attachments.size, selected.size)) {
+            toast(context.getString(R.string.err_attachment_count, AttachmentStream.MAX_ATTACHMENTS))
+            return
+        }
         copying = true
         viewModelScope.launch {
             val accepted = mutableListOf<IncomingCopier.Part>()
@@ -50,16 +56,19 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
             val limit = Settings(context).maxFileBytes
             try {
                 withContext(Dispatchers.IO) {
-                    for (uri in uris.distinct()) {
-                        currentCoroutineContext().ensureActive()
+                    for (uri in selected) {
+                        val job = currentCoroutineContext()
+                        job.ensureActive()
                         try {
-                            accepted += IncomingCopier.copyPicked(context, uri, pdfOnly, limit)
+                            accepted += IncomingCopier.copyPicked(context, uri, pdfOnly, limit) { !job.isActive }
                         } catch (e: Exception) {
                             currentCoroutineContext().ensureActive()
                             Log.w(LOG_TAG, "picked file could not be copied: ${e.javaClass.simpleName}")
                             problems += when (e) {
                                 is AttachmentStream.PdfTooLarge -> context.getString(R.string.err_pdf_too_large, SizeMath.mb(limit))
                                 is AttachmentStream.UnsupportedType -> context.getString(R.string.err_unsupported)
+                                is com.ironcoreapps.snapvault.core.GuardedRead.Busy -> context.getString(R.string.err_provider_busy)
+                                is com.ironcoreapps.snapvault.core.GuardedRead.Stalled -> context.getString(R.string.err_provider_stalled)
                                 else -> context.getString(R.string.err_unreadable)
                             }
                         }
@@ -112,7 +121,8 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
                     toast(context.getString(R.string.toast_note_saved))
                     withContext(Dispatchers.IO) { UploadWorker.start(context) }
                 } else {
-                    Log.w(LOG_TAG, "note could not be saved", result.exceptionOrNull())
+                    // Kind only: exception messages may contain file names.
+                    Log.w(LOG_TAG, "note could not be saved: ${com.ironcoreapps.snapvault.core.errorKind(result.exceptionOrNull())}")
                     toast(context.getString(R.string.toast_note_failed, result.exceptionOrNull()?.message.orEmpty()))
                 }
             } finally {
