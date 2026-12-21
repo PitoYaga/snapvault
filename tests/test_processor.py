@@ -162,6 +162,21 @@ def test_invalid_capture_limit_config(repo, key, value):
         process(repo)
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_folder_name_cannot_forge_workflow_commands(repo, capsys, dry_run):
+    evil = repo / "inbox" / "bad\n::error::forged\r::add-mask::secret"
+    evil.mkdir(parents=True)
+    (evil / "READY").touch()
+    assert process(repo, dry_run=dry_run) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("Failed bad\\x0a::error::forged\\x0d::add-mask::secret")
+
+
+def test_log_text_escapes_line_separators():
+    assert processor.log_text("a\nb\u2028c\x1b[0m") == "a\\x0ab\\x2028c\\x1b[0m"
+
+
 def test_obsidian_template(repo):
     capture(repo, attachment=True)
     (repo / "snapvault.yml").write_text("template: templates/examples/obsidian-inbox-card.md\n")

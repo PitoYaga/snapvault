@@ -109,6 +109,18 @@ def open_regular(path):
         yield stream
 
 
+LOG_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def log_text(value):
+    """Escape control characters so untrusted text cannot start a new log line.
+
+    GitHub Actions reads workflow commands (::warning::, ::add-mask::, ...) from
+    the start of a line, so a folder name containing a newline could forge one.
+    """
+    return LOG_UNSAFE.sub(lambda match: f"\\x{ord(match[0]):02x}", str(value))
+
+
 def truncate_bytes(text, limit):
     return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
 
@@ -448,7 +460,7 @@ def commit(settings, folder, capture, note, source, marker):
     output = render(settings.template, capture, note, source, links,
                     settings.config["embed_remote_images"])
     if settings.dry_run:
-        print(f"Would process {folder.name} -> {target.relative_to(root)}")
+        print(f"Would process {log_text(folder.name)} -> {log_text(target.relative_to(root))}")
         return
     entries = {str(target.relative_to(root)): (
         recorded if owned else hashlib.sha256(output.encode("utf-8")).hexdigest()
@@ -556,12 +568,12 @@ def handle(settings, folder):
     if not isinstance(note.title, str) or not isinstance(note.blocks, list):
         raise TypeError("Extractor returned an invalid note")
     for warning in note.warnings:
-        print(f"::warning::{warning}")
+        print(f"::warning::{log_text(warning)}")
     commit(settings, folder, capture, note, source, marker)
     if settings.dry_run:
         return
     cleanup_capture(settings, folder)
-    print(f"Processed {folder.name}")
+    print(f"Processed {log_text(folder.name)}")
 
 
 def describe(exc):
@@ -576,7 +588,7 @@ def report_error(root, folder, message):
             folder / "ERROR.md", f"# Processing failed\n\n{one_line(message)}\n", root
         )
     except Exception as exc:  # noqa: BLE001 - never let reporting stop other captures
-        print(f"Could not write ERROR.md for {folder.name}: {exc}")
+        print(f"Could not write ERROR.md for {log_text(folder.name)}: {log_text(exc)}")
 
 
 def process(root, dry_run=False, http=None, changes=None):
@@ -600,7 +612,7 @@ def process(root, dry_run=False, http=None, changes=None):
     for folder in sorted(inbox.iterdir()):
         if folder.is_symlink():
             failures += 1
-            print(f"Failed {folder.name}: symbolic links are not allowed in the inbox")
+            print(f"Failed {log_text(folder.name)}: symbolic links are not allowed in the inbox")
             continue
         if not folder.is_dir() or not os.path.lexists(folder / "READY"):
             continue
@@ -609,7 +621,7 @@ def process(root, dry_run=False, http=None, changes=None):
         except Exception as exc:  # noqa: BLE001 - isolate failures per capture
             failures += 1
             message = describe(exc)
-            print(f"Failed {folder.name}: {message}")
+            print(f"Failed {log_text(folder.name)}: {log_text(message)}")
             if not dry_run:
                 report_error(root, folder, message)
                 if (folder / "ERROR.md").is_file():

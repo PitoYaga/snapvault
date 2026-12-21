@@ -46,6 +46,9 @@ clients may create invalid captures, and processing may be interrupted.
   checks (TOCTOU). This lower-risk scenario is outside the isolated
   single-process runner assumption; full directory-descriptor conversion
   would add substantial complexity to the transaction and cleanup code.
+- Untrusted names and messages are written to the action log with control
+  characters escaped (for example `\x0a`), so a capture folder name cannot
+  forge a GitHub Actions workflow command.
 - The publication workflow stages literal file paths recorded by processing.
   It retries rejected pushes on the latest fetched branch, at most three
   times, on its dedicated checkout.
