@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,15 +52,17 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) {
                     for (uri in uris.distinct()) {
-                        currentCoroutineContext().ensureActive()
+                        val job = currentCoroutineContext()
+                        job.ensureActive()
                         try {
-                            accepted += IncomingCopier.copyPicked(context, uri, pdfOnly, limit)
+                            accepted += IncomingCopier.copyPicked(context, uri, pdfOnly, limit) { !job.isActive }
                         } catch (e: Exception) {
                             currentCoroutineContext().ensureActive()
                             Log.w(LOG_TAG, "picked file could not be copied: ${e.javaClass.simpleName}")
                             problems += when (e) {
                                 is AttachmentStream.PdfTooLarge -> context.getString(R.string.err_pdf_too_large, SizeMath.mb(limit))
                                 is AttachmentStream.UnsupportedType -> context.getString(R.string.err_unsupported)
+                                is com.ironcoreapps.snapvault.core.GuardedRead.Busy -> context.getString(R.string.err_provider_busy)
                                 is com.ironcoreapps.snapvault.core.GuardedRead.Stalled -> context.getString(R.string.err_provider_stalled)
                                 else -> context.getString(R.string.err_unreadable)
                             }

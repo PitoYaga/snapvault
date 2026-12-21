@@ -15,6 +15,7 @@ import com.ironcoreapps.snapvault.core.IncomingCopier
 import com.ironcoreapps.snapvault.core.LOG_TAG
 import com.ironcoreapps.snapvault.core.UploadWorker
 import com.ironcoreapps.snapvault.core.errorKind
+import com.ironcoreapps.snapvault.core.readOnIo
 import com.ironcoreapps.snapvault.data.QueueRecord
 import com.ironcoreapps.snapvault.data.QueueStore
 import com.ironcoreapps.snapvault.ui.ShareScreen
@@ -87,19 +88,21 @@ class ShareActivity : ComponentActivity() {
      */
     private fun read(intent: Intent) {
         preparing = true
-        // Diagnostics: what did the share actually contain (types only, never the content).
-        Log.d(LOG_TAG, "share intent: action=${intent.action} type=${intent.type} extras=" +
-            intent.extras?.keySet()?.joinToString().orEmpty())
         val previous = readJob
         val replaced = incoming
         incoming = null
         readJob = lifecycleScope.launch {
-            previous?.cancelAndJoin()
-            withContext(NonCancellable + Dispatchers.IO) { IncomingCopier.discard(replaced) }
-            val result = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
-                runCatching { IncomingCopier.read(applicationContext, intent) { !job.isActive } }
+            withContext(NonCancellable) {
+                previous?.cancelAndJoin()
+                withContext(Dispatchers.IO) { IncomingCopier.discard(replaced) }
             }
+            val result = readOnIo(
+                read = {
+                    val job = currentCoroutineContext()
+                    runCatching { IncomingCopier.read(applicationContext, intent) { !job.isActive } }
+                },
+                discard = { IncomingCopier.discard(it.getOrNull()) },
+            )
             if (result.exceptionOrNull() is java.util.concurrent.CancellationException) return@launch
             incoming = result.getOrNull()
             // Never log URIs, file names or provider messages: only counts and the error kind.

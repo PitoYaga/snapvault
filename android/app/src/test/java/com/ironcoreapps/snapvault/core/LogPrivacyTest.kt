@@ -47,6 +47,7 @@ class LogPrivacyTest {
         val forbidden = listOf(
             Regex("""\buri\b""", RegexOption.IGNORE_CASE),
             Regex("""\.name\b"""),
+            Regex("""\bintent\b|\bextras\b|\bkeySet\s*\(""", RegexOption.IGNORE_CASE),
             Regex("""\.message\b"""),
             Regex("""\.lastPathSegment\b"""),
             Regex("""\.path\b|\.absolutePath\b"""),

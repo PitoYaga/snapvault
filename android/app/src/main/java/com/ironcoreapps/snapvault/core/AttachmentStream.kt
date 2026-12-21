@@ -37,6 +37,7 @@ object AttachmentStream {
         while (true) {
             checkpoint()
             val read = input.read(buffer)
+            checkpoint()
             if (read < 0) break
             total += read
             if (total > maxBytes) throw tooLarge
@@ -51,6 +52,13 @@ object AttachmentStream {
     class ShareBudget(private val total: Long = MAX_TOTAL_SHARE_BYTES) {
         private var used = 0L
 
+        val remaining: Long get() = total - used
+
+        fun consume(bytes: Long) {
+            require(bytes in 0..remaining)
+            used += bytes
+        }
+
         /** Copies within what is left; a failed copy does not count against the budget. */
         fun copy(input: InputStream, output: OutputStream, tooLarge: Exception, checkpoint: () -> Unit = {}) {
             var written = 0L
@@ -60,21 +68,13 @@ object AttachmentStream {
                     written += len
                 }
             }
-            copyLimited(input, counting, total - used, tooLarge, checkpoint)
-            used += written
+            copyLimited(input, counting, remaining, tooLarge, checkpoint)
+            consume(written)
         }
     }
 
     /** Copies [input] to [output]; with [pdfLimitBytes] set, stops (throwing) once more bytes than that are read. */
-    fun copy(input: InputStream, output: OutputStream, pdfLimitBytes: Long?) {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var total = 0L
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (pdfLimitBytes != null && total > pdfLimitBytes) throw PdfTooLarge(pdfLimitBytes)
-            output.write(buffer, 0, read)
-        }
+    fun copy(input: InputStream, output: OutputStream, pdfLimitBytes: Long?, checkpoint: () -> Unit = {}) {
+        copyLimited(input, output, pdfLimitBytes ?: Long.MAX_VALUE, PdfTooLarge(pdfLimitBytes ?: Long.MAX_VALUE), checkpoint)
     }
 }
