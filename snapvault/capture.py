@@ -37,6 +37,8 @@ def create_capture(root, url=None, text=None, title=None, now=None):
     if (url is None) == (text is None):
         raise ValueError("Give exactly one of --url or --text")
     root = Path(root).resolve()
+    if not root.is_dir():
+        raise ValueError(f"Invalid --repo-root: directory does not exist: {root}")
     now = (now or datetime.now(UTC)).replace(microsecond=0)
     identifier = new_identifier(root)
     manifest = {

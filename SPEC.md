@@ -61,7 +61,10 @@ these records. They store a digest of the manifest, so a capture that reuses a
 processed ID with different content fails with ERROR.md and stays in inbox
 instead of being deleted; resubmit it under a new ID. Completion and pending
 records must contain a valid matching manifest digest to allow recovery or
-cleanup. Missing, invalid or unreadable digests cause processing to fail. On
+cleanup. Missing, invalid or unreadable digests cause processing to fail.
+For records created before user-content completeness was recorded, the
+processor checks that the existing note contains the full rendered user
+content before allowing cleanup. On
 success the original capture directory is deleted by default, or moved to
 processed/ when after_process is move. On failure the capture stays in inbox
 with ERROR.md describing the error. Correct the failed payload or environment
@@ -70,10 +73,19 @@ produces a warning on subsequent runs while other captures are processed.
 A changed payload or error is reported as a new failure. Removing ERROR.md
 resets the failure report. Processing retries ready captures on each run.
 A dry run previews outcomes without writing.
+User-authored text in a text capture and the optional note are rendered in
+full up to the 1 MB (1,000,000-byte) manifest limit, with the usual
+Markdown escaping and unsafe-character sanitization. Custom templates must
+include `{{body}}` (or `{{body_yaml}}`) for nonempty text captures and
+`{{user_note}}` (or `{{user_note_yaml}}`) for nonempty notes. If a required
+field is missing, processing fails and retains the capture. Extracted remote
+content may be truncated to meet rendering budgets, with a truncation notice
+in the output. User content may make the rendered note exceed 4 MB.
 `snapvault new --url URL | --text TEXT [--title T] [--repo-root DIR]` writes a
 validated, READY capture to the inbox and prints its path; `--title` is stored
 as the optional `note`. Processing prints each created note's path, or a short
-message when the inbox holds no READY capture.
+message when the inbox holds no READY capture. Both commands require the
+repository root directory to exist.
 
 The default filename pattern is `{date}-{slug}.md`, for example
 `2026-01-01-markdown.md`. The date is the UTC capture date (YYYY-MM-DD).

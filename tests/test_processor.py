@@ -484,7 +484,7 @@ def test_recovery_from_crash_keeps_owned_note(repo):
     notes = repo / "notes"
     (notes / "attachments/a1b2c3d4").mkdir(parents=True)
     (notes / "attachments/a1b2c3d4/image.png").write_bytes(DATA)
-    existing = "previously written note\n"
+    existing = "previously written note\nRemember this\n"
     (notes / "custom.md").write_text(existing)
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
@@ -1034,3 +1034,95 @@ def test_default_slug_and_collision(repo):
         "2026-01-01-c1b2c3d4.md",
         "2026-01-01-" + "a" * 80 + ".md",
     }
+
+
+@pytest.mark.parametrize("field", ["text", "note"])
+def test_large_user_content_survives_capture_cleanup(repo, field):
+    content = "x" * 899_980 + " END OF USER CONTENT"
+    folder = capture(repo, extra={field: content})
+    assert process(repo) == 0
+    output = next((repo / "notes").glob("*.md")).read_text()
+    assert content in output
+    assert "(Content truncated.)" not in output
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("field", ["text", "note"])
+def test_large_escaped_user_content_survives_capture_cleanup(repo, field):
+    import time
+
+    from snapvault.render import escape_text
+
+    content = ("&" * 85 + "<>{}[]*_`%~=#") * 10_000 + " END OF USER CONTENT"
+    folder = capture(repo, extra={field: content})
+    assert (folder / "capture.json").stat().st_size < processor.MANIFEST_LIMIT
+    start = time.monotonic()
+    assert process(repo) == 0
+    assert time.monotonic() - start < 10
+    output = next((repo / "notes").glob("*.md")).read_text()
+    assert len(output.encode("utf-8")) > processor.OUTPUT_LIMIT
+    assert escape_text(content) in output
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("missing,template", [
+    ("body", "{{title}}\n{{user_note}}"),
+    ("user_note", "{{title}}\n{{body}}"),
+])
+def test_template_missing_user_content_preserves_capture(repo, missing, template):
+    folder = capture(repo)
+    (repo / "templates/default.md").write_text(template)
+    assert process(repo) == 1
+    assert missing in error_text(folder)
+    assert (folder / "capture.json").exists()
+    assert (folder / "READY").exists()
+    assert not list((repo / "notes").glob("*.md"))
+
+
+def test_oversized_user_note_does_not_disappear_with_remote_body():
+    from snapvault.models import Note
+    from snapvault.render import Paragraph, Text
+
+    content = "&" * 900_000 + " END OF USER NOTE"
+    capture_data = {"id": "a1b2c3d4", "created_at": "2026-01-01T00:00:00Z",
+                    "client": {"platform": "test"}, "kind": "url",
+                    "url": "https://example.org/article", "note": content}
+    note = Note("Article", [Paragraph([Text("Remote content")])])
+    output = processor.render("{{source_section}}\n{{user_note}}\n{{body}}",
+                              capture_data, note, "article", [])
+    assert "&amp;" * 900_000 + " END OF USER NOTE" in output
+    assert capture_data["url"] in output
+    assert "(Content truncated.)" in output
+
+
+def test_template_yaml_fields_preserve_user_content(repo):
+    folder = capture(repo)
+    (repo / "templates/default.md").write_text(
+        "---\ntext: {{body_yaml}}\nnote: {{user_note_yaml}}\n---\n"
+    )
+    assert process(repo) == 0
+    output = next((repo / "notes").glob("*.md")).read_text()
+    assert yaml.safe_load(output.split("---")[1]) == {
+        "text": "Hello: world", "note": "Remember this",
+    }
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("suffix", ["json", "pending"])
+def test_legacy_incomplete_note_keeps_capture(repo, suffix):
+    content = "x" * 900_000 + " END"
+    folder = capture(repo, extra={"text": content})
+    target = repo / "notes" / "old.md"
+    target.parent.mkdir()
+    target.write_text("Remember this\n" + content[:200_000] + "\n(Content truncated.)")
+    record = repo / ".snapvault" / "processed" / f"a1b2c3d4.{suffix}"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({
+        "capture_sha256": processor.capture_digest(validate(folder, 10**9)),
+        "note": "notes/old.md",
+        "sha256": processor.file_digest(target),
+    }))
+    assert process(repo) == 1
+    assert folder.exists()
+    assert "complete body" in error_text(folder)
+    assert record.exists()

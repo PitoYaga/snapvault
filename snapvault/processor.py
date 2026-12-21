@@ -24,10 +24,10 @@ from snapvault.render import (
     TRUNCATED,
     Link,
     Paragraph,
-    Text,
     attachment_link,
     break_templates,
     clean_text,
+    escape_text,
     one_line,
     render_blocks,
 )
@@ -244,6 +244,7 @@ def render(template, capture, note, source, links, embed_remote_images=False):
     metadata = clean_metadata(note.metadata)
     if len(yaml_value(metadata).encode("utf-8")) > BLOCK_LIMIT:
         metadata = {"truncated": True}
+    is_text = capture.get("kind") == "text"
     values = {
         "id": capture["id"],
         "title": one_line(title),
@@ -251,8 +252,9 @@ def render(template, capture, note, source, links, embed_remote_images=False):
         "source_type": source,
         "platform": one_line(capture["client"]["platform"]),
         "url": render_blocks([Paragraph([Link(url, url)])]),
-        "user_note": render_blocks([Paragraph([Text(capture.get("note", ""))])]),
-        "body": render_blocks(note.blocks, embed_remote_images),
+        "user_note": escape_text(capture.get("note", "")).strip(),
+        "body": (escape_text(capture["text"]).strip() if is_text
+                 else render_blocks(note.blocks, embed_remote_images)),
         "attachment_urls": json.dumps([target for _, target in links]),
         "attachments": attachments,
         "metadata": one_line(json.dumps(metadata, ensure_ascii=False, default=str)),
@@ -280,14 +282,22 @@ def render(template, capture, note, source, links, embed_remote_images=False):
     raw["obsidian_url_field"] = values["obsidian_url_field"]
     raw["obsidian_attachments_field"] = values["obsidian_attachments_field"]
 
+    fields = set()
+
     def replace(match):
         name = match[1]
+        fields.add(name)
         if name.endswith("_yaml"):
             return yaml_value(clean_metadata(raw[name[:-5]]))
         return str(values[name])
 
     output = re.sub(r"\{\{(\w+)\}\}", replace, template)
-    if len(output.encode("utf-8")) > OUTPUT_LIMIT:
+    for field, content in (("body", capture.get("text") if is_text else None),
+                           ("user_note", capture.get("note"))):
+        if content and not fields.intersection({field, f"{field}_yaml"}):
+            raise ValueError(f"Template must include {{{{{field}}}}} or {{{{{field}_yaml}}}} "
+                             "to preserve user content")
+    if not is_text and len(output.encode("utf-8")) > OUTPUT_LIMIT:
         # Repeat template substitution with a smaller body, preserving block boundaries.
         values["body"] = raw["body"] = TRUNCATED
         base = re.sub(r"\{\{(\w+)\}\}", replace, template)
@@ -298,7 +308,8 @@ def render(template, capture, note, source, links, embed_remote_images=False):
             )
             output = re.sub(r"\{\{(\w+)\}\}", replace, template)
         if len(output.encode("utf-8")) > OUTPUT_LIMIT:
-            output = base if len(base.encode("utf-8")) <= OUTPUT_LIMIT else TRUNCATED
+            output = (base if capture.get("note") or len(base.encode("utf-8")) <= OUTPUT_LIMIT
+                      else TRUNCATED)
     return output
 
 
@@ -433,11 +444,12 @@ def commit(settings, folder, capture, note, source, marker):
     previous = None
     had_pending = os.path.lexists(pending)
     if had_pending:
-        require_capture_digest(pending, capture)
+        pending_record = require_capture_digest(pending, capture)
         target, recorded, previous = read_pending(pending, settings)
         if os.path.lexists(target):
             if recorded is None or file_digest(target) != recorded:
                 raise ValueError("Note exists but is not owned by this capture")
+            require_preserved_user_content(pending_record, capture, target)
             owned = True
     else:
         reserved = set()
@@ -486,6 +498,7 @@ def commit(settings, folder, capture, note, source, marker):
         "sha256": entries[str(target.relative_to(root))],
         "files": entries,
         "capture_sha256": capture_digest(capture),
+        "user_content_complete": True,
     })
     created = []
     try:
@@ -528,7 +541,8 @@ def require_capture_digest(marker, capture):
     """Require explicit ownership of the complete manifest before recovery."""
     try:
         with open_regular(marker) as stream:
-            digest = json.load(stream).get("capture_sha256")
+            record = json.load(stream)
+            digest = record.get("capture_sha256")
     except (OSError, ValueError, AttributeError) as exc:
         raise ValueError(f"Unreadable capture record {marker.name}") from exc
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -538,6 +552,27 @@ def require_capture_digest(marker, capture):
             f"Capture id {capture['id']} has a record with different content; "
             "submit it again with a new id"
         )
+    return record
+
+
+def require_preserved_user_content(record, capture, target):
+    """Check notes written by older versions before allowing capture cleanup."""
+    if record.get("user_content_complete") is True:
+        return
+    fields = [("user_note", capture.get("note", ""), capture.get("note", ""))]
+    if capture["kind"] == "text":
+        fields.append(("body", capture["text"], escape_text(capture["text"]).strip()))
+    if not any(content for _, content, _ in fields):
+        return
+    with open_regular(target) as stream:
+        output = stream.read().decode("utf-8")
+    for field, content, raw in fields:
+        if not content:
+            continue
+        escaped = escape_text(content).strip()
+        if escaped not in output and yaml_value(clean_metadata(raw)) not in output:
+            raise ValueError(f"Existing note is missing complete {field}; "
+                             "preserving capture for recovery")
 
 
 def cleanup_capture(settings, folder):
@@ -560,7 +595,10 @@ def handle(settings, folder):
     identifier = capture["id"]
     marker = inside(settings.root, Path(".snapvault/processed") / f"{identifier}.json")
     if os.path.lexists(marker):
-        require_capture_digest(marker, capture)
+        record = require_capture_digest(marker, capture)
+        if record.get("user_content_complete") is not True:
+            target, _, _ = read_pending(marker, settings)
+            require_preserved_user_content(record, capture, target)
         if not settings.dry_run:
             cleanup_capture(settings, folder)
         return
@@ -627,6 +665,9 @@ def report_error(settings, folder, message):
 
 def process(root, dry_run=False, http=None, changes=None):
     root = Path(root).resolve()
+    if not root.is_dir():
+        print(f"Invalid --repo-root: directory does not exist: {log_text(root)}")
+        return 1
     config = load_config(root)
     template = inside(root, config["template"]).read_text(encoding="utf-8")
     settings = Settings(

@@ -76,3 +76,11 @@ def test_process_reports_empty_inbox(repo, capsys):
     (repo / "inbox" / "20260101T000000Z-a1b2c3d4").mkdir()
     assert process(repo) == 0
     assert "Nothing to process" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [("new", "--text", "hello"), ("process",)])
+def test_missing_repo_root_is_reported_without_creation(repo, monkeypatch, capsys, args):
+    missing = repo / "missing"
+    assert run(monkeypatch, *args, "--repo-root", str(missing)) == 1
+    assert "repo-root" in capsys.readouterr().out
+    assert not missing.exists()

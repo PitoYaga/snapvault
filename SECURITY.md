@@ -26,8 +26,10 @@ clients may create invalid captures, and processing may be interrupted.
   literal text, generates its own CommonMark structure, validates HTTP(S)
   and mailto destinations, and uses fences longer than any backtick run in
   a code block. User notes are literal text. No raw HTML markup is emitted.
-  Rendering is bounded by a 200 KB text/block budget, a 2 MB total input
-  budget and a nesting limit. Truncated content is marked. Markdown renderer
+  Remote content rendering is bounded by a 200 KB text/block budget, a 2 MB
+  total input budget and a nesting limit. Truncated content is marked.
+  User-authored text and notes are bounded by the 1 MB manifest limit and
+  undergo the same escaping and sanitization without size truncation. Markdown renderer
   extensions may have different parsing rules. Use a renderer with its own
   HTML and URL sanitization for untrusted notes.
 - Capture URL syntax follows a shared schema pattern, with additional Python
@@ -59,5 +61,6 @@ when a note is opened. Set `embed_remote_images: true` in `snapvault.yml`
 to enable remote image embedding. Local attachments can still be embedded.
 Code fences use an explicit language allowlist and template delimiters are
 interrupted with zero-width joiners. Control and bidirectional override
-characters are removed from rendered text. Output is capped at 4 MB, with
-a truncation notice when content exceeds the rendering budget.
+characters are removed from rendered text. Remote content is subject to a 4 MB output budget, with a truncation
+notice when content exceeds the rendering budget. The rendered note may
+exceed 4 MB to retain user-authored text or notes in full.
