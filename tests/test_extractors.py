@@ -86,6 +86,22 @@ def test_article_structure(tmp_path):
     assert "[Image: picture](<https://example.org/image.png>)" in body
 
 
+def test_wikipedia_article_noise(tmp_path):
+    capture = {"kind": "url", "url": "https://example.org/wiki/Article"}
+    note, source = extract(capture, Context(tmp_path, HTTP("wikipedia.html")))
+    body = render_blocks(note.blocks)
+    assert source == "article"
+    assert note.title == "Sample encyclopedia article"
+    assert "## History" in body
+    assert "Readable text" in body
+    assert "[related article](<https://example.org/article>)" in body
+    assert "Ordinary paragraph." in body
+    assert "- Visible item" in body
+    assert "hidden" not in body
+    assert "#cite" not in body
+    assert "[1]" not in body
+
+
 def parse_article(html):
     from snapvault.extractors.article import ArticleParser, blocks, plain
 

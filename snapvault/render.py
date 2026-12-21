@@ -118,10 +118,13 @@ def one_line(text):
 
 
 def safe_url(url):
-    if not url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+    if not url or "\\" in url or re.search(r"[\u202a-\u202e\u2066-\u2069]", url):
         return None
-    if "\\" in url or clean_text(url) != url:
+    authority = re.match(r"https?://[^/?#]*", url, re.IGNORECASE)
+    if authority and re.search(r"[\s\x00-\x1f\x7f]", authority[0]):
         return None
+    # Encode before parsing so urlsplit cannot silently strip whitespace or controls.
+    url = re.sub(r"[\s\x00-\x1f\x7f]", lambda m: quote(m[0], safe=""), url)
     try:
         parts = urlsplit(url)
         if parts.scheme in {"http", "https"}:
@@ -133,7 +136,7 @@ def safe_url(url):
     except ValueError:
         return None
     url = re.sub(r"%(?![0-9a-fA-F]{2})", "%25", url)
-    return quote(url, safe=":/?#@!'()*+,;=%")
+    return quote(url, safe=":/?#@!'()*+,;=&%")
 
 
 def attachment_link(label, target, image=False):

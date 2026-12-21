@@ -133,7 +133,19 @@ def test_emphasis_line_break_boundaries(wrapper, marker):
 def test_url_escape_percent_and_extension_delimiters():
     url = "https://example.org/a%20b%xy[]$?a=1&b=2"
     assert render_blocks([Paragraph([Link("click", url)])]) == (
-        "[click](<https://example.org/a%20b%25xy%5B%5D%24?a=1%26b=2>)"
+        "[click](<https://example.org/a%20b%25xy%5B%5D%24?a=1&b=2>)"
+    )
+
+
+def test_search_url_preserves_query_parameters():
+    url = "https://www.google.com/search?tbm=nws&q=x"
+    assert render_blocks([Paragraph([Link("Search", url)])]) == f"[Search](<{url}>)"
+
+
+def test_url_encodes_angle_brackets_whitespace_and_controls():
+    url = "https://example.org/<a b>\x00\n?q=%2f&x=%"
+    assert render_blocks([Paragraph([Link("click", url)])]) == (
+        "[click](<https://example.org/%3Ca%20b%3E%00%0A?q=%2f&x=%25>)"
     )
 
 

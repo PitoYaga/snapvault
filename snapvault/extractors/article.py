@@ -22,6 +22,8 @@ from snapvault.render import (
 PRIORITY = 100
 HIDDEN = {"script", "style", "nav", "footer", "header", "aside", "noscript", "head",
           "iframe", "object", "template", "form", "svg", "title"}
+NOISE = {"navbox", "infobox", "ambox", "metadata", "mw-editsection", "reference",
+         "reflist", "hatnote", "noprint", "sidebar", "toc"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "param", "source", "track", "wbr"}
 CONTAINERS = {
@@ -38,6 +40,16 @@ class Element:
     tag: str
     attrs: dict = field(default_factory=dict)
     children: list = field(default_factory=list)
+
+
+def is_noise(node):
+    classes = (node.attrs.get("class") or "").lower().split()
+    roles = (node.attrs.get("role") or "").lower().split()
+    return bool(NOISE.intersection(classes) or (NOISE | {"navigation", "note"}).intersection(roles))
+
+
+def is_hidden(node):
+    return node.tag in HIDDEN or is_noise(node)
 
 
 class ArticleParser(HTMLParser):
@@ -83,9 +95,10 @@ class ArticleParser(HTMLParser):
         ancestors = {parent.tag for parent in self.stack}
         if tag == "title" and self.title is None and "head" in ancestors and not (
             ancestors & (HIDDEN - {"head"})
-        ):
+        ) and not any(is_noise(parent) for parent in self.stack) and not is_noise(node):
             self.title = node
-        if tag in {"article", "main"} and self.main is None and not ancestors & HIDDEN:
+        if (tag in {"article", "main"} and self.main is None and not is_hidden(node)
+                and not any(is_hidden(parent) for parent in self.stack)):
             self.main = node
         if tag not in VOID:
             self.stack.append(node)
@@ -120,7 +133,7 @@ class ArticleParser(HTMLParser):
 def plain(node):
     if isinstance(node, str):
         return node
-    if node.tag in HIDDEN:
+    if is_hidden(node):
         return ""
     if node.tag == "br":
         return "\n"
@@ -135,7 +148,7 @@ def inline(node, url):
         if node[-1:].isspace() and node.strip():
             normalized += " "
         return [Text(normalized)]
-    if node.tag in HIDDEN:
+    if is_hidden(node):
         return []
     if node.tag == "br":
         return [LineBreak()]
@@ -153,7 +166,7 @@ def inline(node, url):
 
 
 def contains_blocks(node):
-    return isinstance(node, Element) and (
+    return isinstance(node, Element) and not is_hidden(node) and (
         node.tag in BLOCK_TAGS
         or any(contains_blocks(child) for child in node.children)
     )
@@ -172,7 +185,7 @@ def blocks(nodes, url):
             pending.extend(inline(node, url))
             continue
         tag = node.tag
-        if tag in HIDDEN:
+        if is_hidden(node):
             continue
         if contains_blocks(node):
             flush()
@@ -187,7 +200,7 @@ def blocks(nodes, url):
                     blocks(child.children if isinstance(child, Element) and child.tag == "li"
                            else [child], url) for child in node.children
                     if not isinstance(child, str) or child.strip()
-                    if not isinstance(child, Element) or child.tag not in HIDDEN
+                    if not isinstance(child, Element) or not is_hidden(child)
                 ], ordered=tag == "ol"))
             else:
                 result.extend(blocks(node.children, url))

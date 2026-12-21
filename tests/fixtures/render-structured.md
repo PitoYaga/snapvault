@@ -1,6 +1,6 @@
 ## Title
 
-[a \[link\]](<https://example.org/?a=1%26b=2>)
+[a \[link\]](<https://example.org/?a=1&b=2>)
 
 - item
 - second
