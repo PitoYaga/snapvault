@@ -5,3 +5,8 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# Android signing material
+*.jks
+*.keystore
+keystore.properties

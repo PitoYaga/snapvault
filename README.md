@@ -3,12 +3,13 @@
 Save shared links, text and files as Markdown notes in your own GitHub repository.
 GitHub Actions extracts the content and saves the notes without a separate server.
 
-- **Android:** build and install the app from source using the [Android guide](android/README.md),
-  then share from your phone. There is no store release or prebuilt APK yet.
+- **Android:** download the signed APK from [GitHub Releases](../../releases)
+  or build from source. See the [installation and setup guide](android/README.md).
+  There is no app store release.
 - **Python:** try the processor locally in five minutes using the commands below.
 - **iOS and desktop:** on the roadmap.
 
-<!-- GIF placeholder: Android share to generated Markdown note -->
+![Android share flow from a link to a generated Markdown note](docs/images/demo.gif)
 
 ```mermaid
 flowchart LR
@@ -90,7 +91,7 @@ Remember to water the plants.
    repository and grant **Contents: Read and write** (Metadata: Read is automatic).
    Choose an expiration. Keep the token private and never paste it into issues or logs.
    See [GitHub’s token guide](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
-5. Follow the [Android build and configuration guide](android/README.md). Enter
+5. Follow the [Android installation and configuration guide](android/README.md). Enter
    your repository, branch and token in the app, test the connection, and share a link.
 
 The client writes to `inbox/` and uploads `READY` last. The

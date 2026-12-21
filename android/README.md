@@ -35,6 +35,27 @@ and branch, one `PUT /repos/{owner}/{repo}/contents/{path}` per file, commit mes
 - **Processing errors:** if the Action leaves an `ERROR.md` in a capture's inbox folder, the
   capture is flagged in the list.
 
+## Install the signed APK
+
+Android 8.0 or later is required. There is no app store release.
+
+1. Download the signed APK from [GitHub Releases](../../../releases).
+2. Verify the SHA-256 file digest against the digest shown for the release asset.
+   Run `sha256sum app-release.apk` (Linux) or `shasum -a 256 app-release.apk`
+   (macOS), using the downloaded APK filename.
+3. With Android SDK Build Tools installed, run
+   `apksigner verify --print-certs app-release.apk`. Check that verification
+   succeeds and the signer certificate SHA-256 digest matches:
+
+   `887bf06002aa0336f8390b5d375e1377f81956d668f37681eb41acd4cf4692d1`
+
+4. Open the APK on your phone. If prompted, allow **Install unknown apps** for
+   the app opening the APK. Install snapvault, then disable that permission.
+
+Debug and release APKs use different signing certificates. Android cannot
+install one over the other. Uninstall the existing build before switching
+signatures. Uninstalling removes its local settings and queued captures.
+
 ## Build
 
 Use JDK 21 and the Android SDK (API 36). AGP 8.7 requires at least JDK 17.
@@ -66,7 +87,7 @@ variables are set:
 
 No signing material is stored in the repository.
 
-## Install
+### Install the debug build
 
 Install the debug APK on your phone and open **snapvault** (Android 8.0 or later).
 With USB debugging enabled, run from `android/`:
