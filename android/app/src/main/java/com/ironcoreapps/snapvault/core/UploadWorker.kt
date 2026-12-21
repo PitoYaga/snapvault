@@ -51,6 +51,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             return Result.success() // waits until settings are saved
         }
         val store = QueueStore(applicationContext)
+        store.sweepStaging() // folders of a share that was killed mid-save
         val limitBytes = settings.maxFileBytes
         val uploader = CaptureUploader(OkHttpGitHubTransport(), config, clientInfo())
 
@@ -149,7 +150,6 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     "${file.name}: ${SizeMath.mb(size)} > ${SizeMath.mb(limitBytes)}",
                 )
             }
-            if (path != local) local.delete() // the original is no longer needed
             result = result.copy(
                 path = path.absolutePath,
                 size = size,
@@ -158,7 +158,10 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 shrinkNote = note,
             )
             record = record.copy(files = record.files.mapIndexed { i, f -> if (i == index) result else f })
-            store.update(record)
+            // The new path is durable first; only then does the original go.
+            if (!store.commitPrepared(record, local.takeIf { path != local })) {
+                return Prepared.Failed(FailureKind.PREPARE_FAILED, "queue record vanished: ${file.name}")
+            }
         }
         return Prepared.Ready(record)
     }

@@ -79,9 +79,7 @@ class ErrorClassifierTest {
     }
 
     @Test
-    fun permanentAndConfigLevelFlagsMatchTheIntent() {
-        val transient = listOf(FailureKind.NETWORK, FailureKind.SERVER, FailureKind.CONFLICT, FailureKind.RATE_LIMITED)
-        assertTrue(transient.none { it.permanent })
+    fun onlySettingsFailuresAreConfigLevel() {
         val config = FailureKind.values().filter { it.configLevel }
         assertEquals(setOf(FailureKind.BAD_TOKEN, FailureKind.FORBIDDEN, FailureKind.NOT_FOUND), config.toSet())
     }

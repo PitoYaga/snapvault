@@ -1,51 +1,85 @@
 package com.ironcoreapps.snapvault.data
 
 import android.content.Context
+import com.ironcoreapps.snapvault.core.Redact
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Local queue: `filesDir/queue/<key>/record.json` plus the payload files.
  *
- * No Room: the queue is small and a JSON file per capture keeps the build simple. Writes go
- * through a temp file + rename so a process kill cannot leave a half-written record (resuming a
- * partial upload depends on the `uploaded` flags being intact). All calls are guarded by a lock;
- * call from an IO dispatcher.
+ * No Room: the queue is small and a JSON file per capture keeps the build simple. Every write goes
+ * through a temp file + atomic rename so a process kill cannot leave a half-written record (resuming
+ * a partial upload depends on the `uploaded` flags being intact). One process-wide lock guards all
+ * instances (the Worker, the activities and the check each build their own [QueueStore]); call from
+ * an IO dispatcher.
  */
-class QueueStore(context: Context) {
+class QueueStore(private val root: File) {
 
-    private val root = File(context.filesDir, "queue")
-    private val lock = Any()
+    constructor(context: Context) : this(File(context.filesDir, "queue"))
 
-    /** Persists the record and moves its payload files into the queue folder (cacheDir can be purged). */
-    fun add(record: QueueRecord): QueueRecord = synchronized(lock) {
-        val dir = File(root, record.key).apply { mkdirs() }
-        val moved = record.files.map { f ->
-            val source = File(f.path)
-            val target = File(dir, source.name)
-            if (source.absolutePath != target.absolutePath) {
-                if (target.exists()) target.delete()
-                if (!source.renameTo(target)) {
-                    source.copyTo(target, overwrite = true)
-                    source.delete()
-                }
+    /**
+     * Persists the record and its payload files as one unit: everything is assembled in a staging
+     * folder and becomes visible through a single rename. A crash before that leaves the originals
+     * untouched (they are only deleted afterwards) and no half-built record.
+     */
+    fun add(record: QueueRecord): QueueRecord = synchronized(LOCK) {
+        root.mkdirs()
+        val finalDir = File(root, record.key)
+        check(!finalDir.exists()) { "queue record already exists" }
+        val staging = File(root, record.key + STAGING_SUFFIX)
+        staging.deleteRecursively()
+        check(staging.mkdirs()) { "could not create queue folder" }
+        try {
+            val sources = ArrayList<File>()
+            val stored = record.copy(
+                files = record.files.map { f ->
+                    val source = File(f.path)
+                    val inPlace = File(staging, source.name)
+                    if (!source.renameTo(inPlace)) source.copyTo(inPlace, overwrite = true) else Unit
+                    if (source.exists()) sources += source
+                    f.copy(path = File(finalDir, source.name).absolutePath)
+                },
+            )
+            writeRecordFile(File(staging, RECORD_FILE), stored)
+            moveAtomically(staging, finalDir)
+            sources.forEach { it.delete() }
+            stored
+        } catch (e: Exception) {
+            // Moved files are lost to the staging folder only if rename succeeded; restore them.
+            record.files.forEach { f ->
+                val source = File(f.path)
+                val inStaging = File(staging, source.name)
+                if (!source.exists() && inStaging.exists()) inStaging.renameTo(source)
             }
-            f.copy(path = target.absolutePath)
+            staging.deleteRecursively()
+            throw e
         }
-        val stored = record.copy(files = moved)
-        write(stored)
-        stored
     }
 
     /** Overwrites an existing record; a record deleted meanwhile is not resurrected. */
-    fun update(record: QueueRecord): Unit = synchronized(lock) {
+    fun update(record: QueueRecord): Unit = synchronized(LOCK) {
         if (File(root, record.key).isDirectory) write(record)
     }
 
-    fun get(key: String): QueueRecord? = synchronized(lock) { read(File(root, key)) }
+    /**
+     * Persists a record whose file was replaced by a smaller copy, then deletes the [obsolete] original.
+     * False (and the original kept) when the record no longer exists.
+     */
+    fun commitPrepared(record: QueueRecord, obsolete: File?): Boolean = synchronized(LOCK) {
+        if (!File(root, record.key).isDirectory) return false
+        write(record)
+        obsolete?.delete()
+        true
+    }
 
-    fun list(): List<QueueRecord> = synchronized(lock) {
+    fun get(key: String): QueueRecord? = synchronized(LOCK) { read(File(root, key)) }
+
+    fun list(): List<QueueRecord> = synchronized(LOCK) {
         (root.listFiles() ?: emptyArray())
-            .filter { it.isDirectory }
+            .filter { it.isDirectory && !it.name.endsWith(STAGING_SUFFIX) }
             .mapNotNull { read(it) }
             .sortedWith(compareByDescending<QueueRecord> { it.createdAt }.thenByDescending { it.key })
     }
@@ -54,8 +88,15 @@ class QueueStore(context: Context) {
     fun pending(): List<QueueRecord> =
         list().filter { it.status == Status.PENDING || it.status == Status.SENDING }.reversed()
 
-    fun delete(key: String): Unit = synchronized(lock) {
+    fun delete(key: String): Unit = synchronized(LOCK) {
         File(root, key).deleteRecursively()
+    }
+
+    /** Removes staging folders a killed process left behind. */
+    fun sweepStaging(): Int = synchronized(LOCK) {
+        (root.listFiles() ?: emptyArray())
+            .filter { it.isDirectory && it.name.endsWith(STAGING_SUFFIX) }
+            .count { it.deleteRecursively() }
     }
 
     /** Claims the record for sending and counts the attempt. Null if it no longer exists. */
@@ -65,18 +106,17 @@ class QueueStore(context: Context) {
 
     /** Transient failure: stays in the queue, the reason is shown, WorkManager retries. */
     fun markWaiting(key: String, kind: FailureKind, detail: String): QueueRecord? = modify(key) {
-        it.copy(status = Status.PENDING, errorKind = kind, errorDetail = detail.take(MAX_DETAIL))
+        it.copy(status = Status.PENDING, errorKind = kind, errorDetail = clean(detail))
     }
 
     fun markError(key: String, kind: FailureKind, detail: String): QueueRecord? = modify(key) {
-        it.copy(status = Status.ERROR, errorKind = kind, errorDetail = detail.take(MAX_DETAIL))
+        it.copy(status = Status.ERROR, errorKind = kind, errorDetail = clean(detail))
     }
 
     /** Everything is in the repository: payload files are deleted, the record stays as read-only history. */
-    fun markSent(key: String): QueueRecord? = synchronized(lock) {
+    fun markSent(key: String): QueueRecord? = synchronized(LOCK) {
         val dir = File(root, key)
         val current = read(dir) ?: return null
-        dir.listFiles()?.filter { it.name != RECORD_FILE }?.forEach { it.deleteRecursively() }
         val sent = current.copy(
             status = Status.SENT,
             errorKind = null,
@@ -84,7 +124,8 @@ class QueueStore(context: Context) {
             files = current.files.map { it.copy(path = "") },
             sentAt = System.currentTimeMillis() / 1000,
         )
-        write(sent)
+        write(sent) // persisted first; only then are the payload files removed
+        dir.listFiles()?.filter { it.name != RECORD_FILE }?.forEach { it.deleteRecursively() }
         sent
     }
 
@@ -94,7 +135,7 @@ class QueueStore(context: Context) {
     }
 
     /** After a settings change, errors caused by token/repository get another chance. Returns the count. */
-    fun requeueConfigErrors(): Int = synchronized(lock) {
+    fun requeueConfigErrors(): Int = synchronized(LOCK) {
         var count = 0
         for (record in list()) {
             if (record.status == Status.ERROR && record.errorKind?.configLevel == true) {
@@ -107,21 +148,36 @@ class QueueStore(context: Context) {
 
     fun markProcessingFailed(key: String): QueueRecord? = modify(key) { it.copy(processingFailed = true) }
 
-    private fun modify(key: String, change: (QueueRecord) -> QueueRecord): QueueRecord? = synchronized(lock) {
+    /** Remembers when the processing check last looked at these records (rotation). */
+    fun markProcessingChecked(keys: Collection<String>, nowSeconds: Long): Unit = synchronized(LOCK) {
+        for (key in keys) modify(key) { it.copy(lastCheckedAt = nowSeconds) }
+    }
+
+    private fun modify(key: String, change: (QueueRecord) -> QueueRecord): QueueRecord? = synchronized(LOCK) {
         val current = read(File(root, key)) ?: return null
         val changed = change(current)
         write(changed)
         changed
     }
 
+    private fun clean(detail: String): String = Redact.scrub(detail).take(MAX_DETAIL)
+
     private fun write(record: QueueRecord) {
         val dir = File(root, record.key).apply { mkdirs() }
-        val temp = File(dir, "$RECORD_FILE.tmp")
+        writeRecordFile(File(dir, RECORD_FILE), record)
+    }
+
+    private fun writeRecordFile(target: File, record: QueueRecord) {
+        val temp = File(target.parentFile, "$RECORD_FILE.tmp")
         temp.writeText(QueueRecordJson.encode(record), Charsets.UTF_8)
-        val target = File(dir, RECORD_FILE)
-        if (!temp.renameTo(target)) {
-            target.delete()
-            check(temp.renameTo(target)) { "could not write queue record" }
+        moveAtomically(temp, target)
+    }
+
+    private fun moveAtomically(from: File, to: File) {
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -133,6 +189,10 @@ class QueueStore(context: Context) {
 
     private companion object {
         const val RECORD_FILE = "record.json"
+        const val STAGING_SUFFIX = ".adding"
         const val MAX_DETAIL = 300
+
+        /** One lock for the whole process, whichever component built the [QueueStore]. */
+        val LOCK = Any()
     }
 }

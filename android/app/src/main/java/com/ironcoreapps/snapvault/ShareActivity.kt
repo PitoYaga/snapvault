@@ -19,6 +19,11 @@ import com.ironcoreapps.snapvault.data.QueueStore
 import com.ironcoreapps.snapvault.ui.ShareScreen
 import com.ironcoreapps.snapvault.ui.SnapvaultTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -30,6 +35,12 @@ class ShareActivity : ComponentActivity() {
 
     private var preparing by mutableStateOf(true)
     private var incoming by mutableStateOf<IncomingCopier.Incoming?>(null)
+
+    private var readJob: Job? = null
+    private var saveJob: Job? = null
+
+    /** A second share that arrived while the first one was being saved. */
+    private var deferred: Intent? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +60,11 @@ class ShareActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        read(intent)
+        if (saveJob?.isActive == true) {
+            deferred = intent // the running save is not disturbed; this share is read right after it
+        } else {
+            read(intent)
+        }
     }
 
     /**
@@ -59,16 +74,32 @@ class ShareActivity : ComponentActivity() {
      */
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) IncomingCopier.discard(incoming)
+        if (isFinishing) {
+            readJob?.cancel() // the copy loop stops and deletes its own partial files
+            IncomingCopier.discard(incoming)
+        }
     }
 
+    /**
+     * Reads the shared content. A read still running for an earlier share is cancelled first and
+     * the files of the previous share are deleted, so shares never mix or overwrite each other.
+     */
     private fun read(intent: Intent) {
         preparing = true
         // Diagnostics: what did the share actually contain (types only, never the content).
         Log.d(LOG_TAG, "share intent: action=${intent.action} type=${intent.type} extras=" +
             intent.extras?.keySet()?.joinToString().orEmpty())
-        lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { IncomingCopier.read(applicationContext, intent) } }
+        val previous = readJob
+        val replaced = incoming
+        incoming = null
+        readJob = lifecycleScope.launch {
+            previous?.cancelAndJoin()
+            withContext(NonCancellable + Dispatchers.IO) { IncomingCopier.discard(replaced) }
+            val result = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                runCatching { IncomingCopier.read(applicationContext, intent) { !job.isActive } }
+            }
+            if (result.exceptionOrNull() is java.util.concurrent.CancellationException) return@launch
             incoming = result.getOrNull()
             result.getOrNull()?.errors?.forEach { Log.w(LOG_TAG, "read problem: $it") }
             preparing = false
@@ -94,6 +125,7 @@ class ShareActivity : ComponentActivity() {
     }
 
     private fun save(reason: String) {
+        if (saveJob?.isActive == true || readJob?.isActive == true) return
         val content = incoming ?: return
         preparing = true
         val record = QueueRecord.newCapture(
@@ -104,13 +136,16 @@ class ShareActivity : ComponentActivity() {
             sourceApp = sourceApp(),
             drafts = content.parts.map { it.toDraft() },
         )
-        lifecycleScope.launch {
+        saveJob = lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { QueueStore(applicationContext).add(record) } }
             preparing = false
             if (result.isSuccess) {
                 Toast.makeText(this@ShareActivity, R.string.toast_saved, Toast.LENGTH_SHORT).show()
-                UploadWorker.start(applicationContext) // offline: WorkManager waits for a connection
-                finish()
+                incoming = null // moved into the queue; nothing left to discard
+                withContext(Dispatchers.IO) { UploadWorker.start(applicationContext) } // offline: WorkManager waits
+                val next = deferred
+                deferred = null
+                if (next != null) read(next) else finish()
             } else {
                 Toast.makeText(
                     this@ShareActivity,

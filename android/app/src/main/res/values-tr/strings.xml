@@ -111,6 +111,14 @@
     <string name="err_unsupported">Desteklenmeyen dosya türü; eklenmedi.</string>
     <string name="err_unreadable">Seçilen dosya okunamadı; eklenmedi.</string>
     <string name="err_copy_failed">Kopyalanamadı (%1$s): %2$s</string>
+    <string name="err_share_too_large">dosya %1$s kopyalama sınırını aşıyor</string>
+    <string name="err_uri_refused">yalnız diğer uygulamaların paylaştığı içerik kabul edilir</string>
+    <string name="err_content_mismatch">Depoda aynı adlı bir dosya var ama içeriği farklı; hiçbir şey yayımlanmadı: %1$s</string>
+    <string name="video_too_long">%1$d sn\'lik video en düşük kalitede bile %2$s sınırına sığmıyor (kalan: %3$d kbps, taban: %4$d kbps)</string>
+    <string name="video_encode_failed">kodlama başarısız: %1$s</string>
+    <string name="video_empty_output">kodlayıcı boş dosya üretti</string>
+    <string name="video_lowest_res">en düşük çözünürlükte bile sığmıyor</string>
+    <string name="video_not_shrunk">boyut sınırına küçültülemedi</string>
 
     <string name="err_bad_token">GitHub token\'ı reddetti (401). Yeni bir fine-grained token oluşturup Ayarlar\'a yapıştır.</string>
     <string name="err_forbidden">Token bu depoya yazamıyor (403). Contents: Read and write izni gerekli.</string>

@@ -3,6 +3,7 @@ package com.ironcoreapps.snapvault.core
 import com.ironcoreapps.snapvault.data.FailureKind
 import com.ironcoreapps.snapvault.data.QueueRecord
 import java.io.File
+import java.util.Base64
 
 /**
  * Publishes one capture to `inbox/<YYYYMMDDTHHMMSSZ>-<8hex>/` through the Contents API.
@@ -14,7 +15,12 @@ import java.io.File
  *
  * Each successful PUT is persisted through [persist] **before** the next one starts, so after a
  * crash, a network drop or a backoff the next run continues at the first missing file instead of
- * starting over. The payload is never altered between attempts (SPEC: a retry reuses ID and payload).
+ * starting over. The payload is never altered between attempts (SPEC: a retry reuses ID and payload):
+ * the manifest bytes are fixed and stored with the record before the first PUT.
+ *
+ * The upload flags belong to one target (`owner/repo@branch`); for any other target they are void and
+ * the capture starts over. A file that "already exists" only counts as done when its git blob SHA and
+ * size equal the local bytes.
  *
  * Pure Kotlin on top of [GitHubTransport]: unit-tested with a fake transport.
  */
@@ -38,6 +44,12 @@ class CaptureUploader(
         data class Failed(override val record: QueueRecord, val kind: FailureKind, val detail: String) : Result
     }
 
+    private sealed interface Probe {
+        object Exists : Probe
+        object Missing : Probe
+        class Stop(val outcome: Outcome) : Probe
+    }
+
     fun upload(start: QueueRecord, persist: (QueueRecord) -> Unit): Result {
         var rec = start
         fun save(next: QueueRecord) {
@@ -46,57 +58,97 @@ class CaptureUploader(
         }
         fun stopOn(outcome: Outcome): Result? = when (outcome) {
             Outcome.Success -> null
-            is Outcome.Retry -> Result.Retry(rec, outcome.kind, outcome.detail)
-            is Outcome.Fatal -> Result.Failed(rec, outcome.kind, outcome.detail)
+            is Outcome.Retry -> Result.Retry(rec, outcome.kind, scrub(outcome.detail))
+            is Outcome.Fatal -> Result.Failed(rec, outcome.kind, scrub(outcome.detail))
         }
+        fun failed(kind: FailureKind, detail: String) = Result.Failed(rec, kind, scrub(detail))
 
         rec.files.firstOrNull { !it.prepared || it.sha256 == null }?.let {
-            return Result.Failed(rec, FailureKind.PREPARE_FAILED, "attachment ${it.name} was not prepared")
+            return failed(FailureKind.PREPARE_FAILED, "attachment ${it.name} was not prepared")
         }
 
-        // IDs are unique for the repository's lifetime, including after deletion: a completion record
-        // in .snapvault/processed/ means the ID is taken. Only possible to change before the first PUT.
+        // Flags only describe the target they were earned on.
+        val target = targetOf(config)
+        if (rec.target != target) save(resetFor(rec, target))
+
+        // IDs are unique for the repository's lifetime, including after deletion: a folder in inbox/ or a
+        // completion record in .snapvault/processed/ means the ID is taken. Only possible before the first PUT.
         if (!rec.idChecked) {
             if (!rec.anythingUploaded) {
                 var regenerated = 0
                 while (true) {
-                    val reply = transport.getContents(config, "$PROCESSED_DIR/${rec.captureId}.json")
-                    if (reply is Reply.Http && reply.code == 404) break
-                    if (reply is Reply.Http && reply.code == 200) {
-                        if (++regenerated > MAX_ID_REGENERATIONS) {
-                            return Result.Failed(rec, FailureKind.REJECTED, "no unused capture id found")
+                    val taken = when (val p = probe("$PROCESSED_DIR/${rec.captureId}.json")) {
+                        is Probe.Stop -> return stopOn(p.outcome)!!
+                        Probe.Exists -> true
+                        Probe.Missing -> when (val q = probe("$INBOX_DIR/${rec.dirName}")) {
+                            is Probe.Stop -> return stopOn(q.outcome)!!
+                            Probe.Exists -> true
+                            Probe.Missing -> false
                         }
-                        save(rec.copy(captureId = newId()))
-                        continue
                     }
-                    stopOn(ErrorClassifier.classify(reply))?.let { return it }
-                    break
+                    if (!taken) break
+                    if (++regenerated > MAX_ID_REGENERATIONS) {
+                        return failed(FailureKind.REJECTED, "no unused capture id found")
+                    }
+                    save(rec.copy(captureId = newId()))
                 }
             }
             save(rec.copy(idChecked = true))
+        }
+
+        // The manifest is fixed now, before any byte leaves the device.
+        if (!rec.manifestUploaded && rec.manifestB64 == null) {
+            val bytes = ManifestBuilder.build(rec, client).toByteArray(Charsets.UTF_8)
+            save(rec.copy(manifestB64 = Base64.getEncoder().encodeToString(bytes)))
         }
 
         for ((index, file) in rec.files.withIndex().toList()) {
             if (file.uploaded) continue
             val local = File(file.path)
             if (!local.isFile) {
-                return Result.Failed(rec, FailureKind.PREPARE_FAILED, "local file missing: ${file.name}")
+                return failed(FailureKind.PREPARE_FAILED, "local file missing: ${file.name}")
             }
             stopOn(publish(rec, file.name, Payload.LocalFile(local)))?.let { return it }
             save(rec.copy(files = rec.files.mapIndexed { i, f -> if (i == index) f.copy(uploaded = true) else f }))
         }
 
         if (!rec.manifestUploaded) {
-            val manifest = ManifestBuilder.build(rec, client).toByteArray(Charsets.UTF_8)
+            val manifest = Base64.getDecoder().decode(checkNotNull(rec.manifestB64))
             stopOn(publish(rec, MANIFEST_NAME, Payload.Bytes(manifest)))?.let { return it }
             save(rec.copy(manifestUploaded = true))
         }
 
         if (!rec.readyUploaded) {
+            // The reply to an earlier READY may have been lost while the Action already processed and removed
+            // the folder: READY alone must never be written into a folder that is gone.
+            when (val folder = probe("$INBOX_DIR/${rec.dirName}")) {
+                is Probe.Stop -> return stopOn(folder.outcome)!!
+                Probe.Exists -> Unit
+                Probe.Missing -> when (val marker = probe("$PROCESSED_DIR/${rec.captureId}.json")) {
+                    is Probe.Stop -> return stopOn(marker.outcome)!!
+                    Probe.Exists -> {
+                        save(rec.copy(readyUploaded = true)) // processed already: nothing left to publish
+                        return Result.Done(rec)
+                    }
+                    Probe.Missing -> return failed(
+                        FailureKind.CONTENT_MISMATCH,
+                        "inbox/${rec.dirName} disappeared before READY and no processed record exists",
+                    )
+                }
+            }
             stopOn(publish(rec, READY_NAME, Payload.Bytes(ByteArray(0))))?.let { return it }
             save(rec.copy(readyUploaded = true))
         }
         return Result.Done(rec)
+    }
+
+    private fun probe(path: String): Probe {
+        val reply = transport.getContents(config, path)
+        if (reply is Reply.Http && reply.code == 404) return Probe.Missing
+        return when (val outcome = ErrorClassifier.classify(reply)) {
+            Outcome.Success -> Probe.Exists
+            else -> Probe.Stop(outcome)
+        }
     }
 
     private fun publish(rec: QueueRecord, name: String, payload: Payload): Outcome {
@@ -106,12 +158,49 @@ class CaptureUploader(
         )
         if (outcome is Outcome.Retry && outcome.kind == FailureKind.CONFLICT) {
             // 409/422 also means "already exists": an earlier attempt may have landed right before the
-            // app was interrupted and could not record it. Same payload, so that counts as done.
+            // app was interrupted and could not record it. Only identical content counts as done.
             val existing = transport.getContents(config, path)
-            if (existing is Reply.Http && existing.code == 200) return Outcome.Success
+            if (existing is Reply.Http && existing.code in 200..299) return verifySame(name, existing, payload)
         }
         return outcome
     }
+
+    private fun verifySame(name: String, reply: Reply.Http, payload: Payload): Outcome {
+        val expectedSha: String
+        val expectedSize: Long
+        when (payload) {
+            is Payload.Bytes -> {
+                expectedSha = Hashing.gitBlobSha1(payload.bytes)
+                expectedSize = payload.bytes.size.toLong()
+            }
+            is Payload.LocalFile -> {
+                expectedSha = Hashing.gitBlobSha1(payload.file)
+                expectedSize = payload.file.length()
+            }
+        }
+        val remote = runCatching {
+            @Suppress("UNCHECKED_CAST")
+            Json.parse(reply.body) as? Map<String, Any?>
+        }.getOrNull()
+        val sha = (remote?.get("sha") as? String)?.lowercase()
+        val size = (remote?.get("size") as? Number)?.toLong()
+        return if (sha == expectedSha && size == expectedSize) {
+            Outcome.Success
+        } else {
+            Outcome.Fatal(FailureKind.CONTENT_MISMATCH, "$name already exists in the repository with different content")
+        }
+    }
+
+    private fun resetFor(rec: QueueRecord, target: String): QueueRecord = rec.copy(
+        target = target,
+        files = rec.files.map { it.copy(uploaded = false) },
+        idChecked = false,
+        manifestUploaded = false,
+        readyUploaded = false,
+        manifestB64 = null,
+    )
+
+    private fun scrub(text: String) = Redact.scrub(text, config.token)
 
     companion object {
         const val INBOX_DIR = "inbox"
@@ -119,5 +208,8 @@ class CaptureUploader(
         const val MANIFEST_NAME = "capture.json"
         const val READY_NAME = "READY"
         private const val MAX_ID_REGENERATIONS = 5
+
+        /** What upload flags are bound to. */
+        fun targetOf(config: RepoConfig) = "${config.owner}/${config.repo}@${config.branch}"
     }
 }

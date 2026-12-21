@@ -24,6 +24,9 @@ object QueueRecordJson {
         m["ready_uploaded"] = r.readyUploaded
         m["sent_at"] = r.sentAt
         m["processing_failed"] = r.processingFailed
+        m["target"] = r.target
+        m["manifest_b64"] = r.manifestB64
+        m["last_checked_at"] = r.lastCheckedAt
         m["files"] = r.files.map { f ->
             linkedMapOf<String, Any?>(
                 "name" to f.name,
@@ -78,6 +81,9 @@ object QueueRecordJson {
             readyUploaded = m["ready_uploaded"] as? Boolean ?: false,
             sentAt = (m["sent_at"] as? Number)?.toLong(),
             processingFailed = m["processing_failed"] as? Boolean ?: false,
+            target = m["target"] as? String,
+            manifestB64 = m["manifest_b64"] as? String,
+            lastCheckedAt = (m["last_checked_at"] as? Number)?.toLong() ?: 0L,
         )
     }.getOrNull()
 }

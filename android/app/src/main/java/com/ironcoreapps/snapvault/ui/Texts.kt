@@ -17,6 +17,7 @@ fun failureMessage(context: Context, kind: FailureKind, detail: String?): String
         FailureKind.TOO_LARGE -> context.getString(R.string.err_too_large, d)
         FailureKind.REJECTED -> context.getString(R.string.err_rejected, d)
         FailureKind.PREPARE_FAILED -> context.getString(R.string.err_prepare_failed, d)
+        FailureKind.CONTENT_MISMATCH -> context.getString(R.string.err_content_mismatch, d)
         FailureKind.NETWORK -> context.getString(R.string.err_network, d)
         FailureKind.SERVER -> context.getString(R.string.err_server, d)
         FailureKind.CONFLICT -> context.getString(R.string.err_conflict, d)

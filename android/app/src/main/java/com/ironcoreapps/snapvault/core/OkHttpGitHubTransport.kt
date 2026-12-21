@@ -69,7 +69,7 @@ class OkHttpGitHubTransport(
             Reply.Http(response.code, response.peekBody(MAX_BODY).string(), limited)
         }
     } catch (e: IOException) {
-        Reply.NetworkError(e.message ?: e.javaClass.simpleName)
+        Reply.NetworkError(Redact.scrub(e.message ?: e.javaClass.simpleName))
     }
 
     /** `{"message":…,"branch":…,"content":"<base64>"}` written without building the whole string. */

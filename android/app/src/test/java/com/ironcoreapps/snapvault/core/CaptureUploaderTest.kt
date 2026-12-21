@@ -148,15 +148,20 @@ class CaptureUploaderTest {
         assertEquals(manifests[0].bytes.toList(), manifests[1].bytes.toList())
     }
 
+    /** An earlier run already checked the ID, so files under this capture's folder are its own. */
+    private fun interrupted() = twoFiles().copy(idChecked = true, target = CaptureUploader.targetOf(TEST_CONFIG))
+
     @Test
     fun anAttachmentThatLandedBeforeTheAppWasInterruptedCountsAsDone() {
-        val record = twoFiles()
+        val record = interrupted()
         val photo = "inbox/${record.dirName}/photo.jpg"
-        transport.existing += photo // it is in the repository but our record does not know
+        // It is in the repository with the very same bytes, but our record does not know.
+        transport.existingBytes[photo] = byteArrayOf(1, 2, 3)
         transport.putHandler = { _, path -> if (path == photo) Reply.Http(422, "{\"message\":\"Invalid request. \\\"sha\\\" wasn't supplied.\"}") else Reply.Http(201) }
         val result = run(record)
         assertTrue(result is CaptureUploader.Result.Done)
         assertTrue((result as CaptureUploader.Result.Done).record.files.all { it.uploaded })
+        assertEquals("the 422 path was exercised", 1, transport.attempts.count { it.path == photo })
     }
 
     @Test
@@ -256,8 +261,206 @@ class CaptureUploaderTest {
     @Test
     fun persistIsCalledAfterEverySuccessfulPutBeforeTheNextOne() {
         run(twoFiles())
-        // id check + 2 files + manifest + READY = 5 persisted states.
-        assertEquals(5, persistCalls.size)
-        assertEquals(listOf(true, true), persistCalls[2].files.map { it.uploaded })
+        // target + id check + manifest bytes + 2 files + manifest + READY = 7 persisted states.
+        assertEquals(7, persistCalls.size)
+        assertEquals(listOf(true, true), persistCalls[4].files.map { it.uploaded })
+    }
+
+    private fun b64(bytes: ByteArray) = java.util.Base64.getEncoder().encodeToString(bytes)
+
+    // ---- content verification after 409/422 -------------------------------------------------
+
+    @Test
+    fun anExistingFileWithDifferentContentBlocksReadyAndFails() {
+        val record = interrupted()
+        val photo = "inbox/${record.dirName}/photo.jpg"
+        transport.existingBytes[photo] = byteArrayOf(9, 9, 9) // same name, other bytes
+        transport.putHandler = { _, path -> if (path == photo) Reply.Http(422, "{\"message\":\"sha wasn't supplied\"}") else Reply.Http(201) }
+        val result = run(record)
+
+        assertTrue(result is CaptureUploader.Result.Failed)
+        assertEquals(FailureKind.CONTENT_MISMATCH, (result as CaptureUploader.Result.Failed).kind)
+        assertFalse(transport.attempts.any { it.path.endsWith("/READY") || it.path.endsWith("capture.json") })
+        assertFalse(saved.files[0].uploaded)
+    }
+
+    @Test
+    fun anExistingFileWithTheSameBytesButAnotherSizeIsNotAccepted() {
+        val record = twoFiles()
+        val photo = "inbox/${record.dirName}/photo.jpg"
+        // the right sha is reported with a wrong size: never trusted
+        transport.getOverride = { path ->
+            if (path == photo) Reply.Http(200, "{\"sha\":\"${Hashing.gitBlobSha1(byteArrayOf(1, 2, 3))}\",\"size\":99}") else null
+        }
+        transport.putHandler = { _, path -> if (path == photo) Reply.Http(409) else Reply.Http(201) }
+        val result = run(record)
+        assertEquals(FailureKind.CONTENT_MISMATCH, (result as CaptureUploader.Result.Failed).kind)
+    }
+
+    @Test
+    fun anExistingFileWithoutAShaInTheReplyIsNotAccepted() {
+        val record = interrupted()
+        transport.existing += "inbox/${record.dirName}/photo.jpg"
+        transport.putHandler = { _, path -> if (path.endsWith("photo.jpg")) Reply.Http(422) else Reply.Http(201) }
+        val result = run(record)
+        assertEquals(FailureKind.CONTENT_MISMATCH, (result as CaptureUploader.Result.Failed).kind)
+    }
+
+    @Test
+    fun anExistingManifestWithDifferentBytesFails() {
+        val record = interrupted()
+        val manifest = "inbox/${record.dirName}/capture.json"
+        transport.existingBytes[manifest] = "{}".toByteArray()
+        transport.putHandler = { _, path -> if (path == manifest) Reply.Http(422) else Reply.Http(201) }
+        val result = run(record)
+        assertEquals(FailureKind.CONTENT_MISMATCH, (result as CaptureUploader.Result.Failed).kind)
+        assertFalse(transport.attempts.any { it.path.endsWith("/READY") })
+    }
+
+    @Test
+    fun anExistingManifestWithTheStoredBytesCountsAsDone() {
+        val record = twoFiles()
+        val manifest = "inbox/${record.dirName}/capture.json"
+        transport.putHandler = { _, path -> if (path == manifest) Reply.Http(503) else Reply.Http(201) }
+        run(record)
+        transport.existingBytes[manifest] = java.util.Base64.getDecoder().decode(saved.manifestB64)
+        transport.putHandler = { _, path -> if (path == manifest) Reply.Http(422) else Reply.Http(201) }
+        assertTrue(run(saved) is CaptureUploader.Result.Done)
+    }
+
+    // ---- target binding ---------------------------------------------------------------------
+
+    @Test
+    fun uploadFlagsAreBoundToTheTargetAndResetWhenItChanges() {
+        val record = twoFiles()
+        transport.putHandler = { _, path -> if (path.endsWith("paper.pdf")) Reply.Http(503) else Reply.Http(201) }
+        run(record)
+        assertEquals("octo/vault@main", saved.target)
+        assertEquals(listOf(true, false), saved.files.map { it.uploaded })
+
+        // Same record, another repository: nothing counted as uploaded there.
+        val otherRepo = CaptureUploader(transport, TEST_CONFIG.copy(repo = "other"), TEST_CLIENT) { "00000001" }
+        transport.putHandler = { _, _ -> Reply.Http(201) }
+        transport.attempts.clear()
+        transport.committed.clear() // the other repository is empty
+        val result = otherRepo.upload(saved) { saved = it }
+        assertTrue(result is CaptureUploader.Result.Done)
+        assertEquals("octo/other@main", saved.target)
+        val dir = "inbox/${record.dirName}"
+        assertEquals(
+            listOf("$dir/photo.jpg", "$dir/paper.pdf", "$dir/capture.json", "$dir/READY"),
+            transport.attempts.map { it.path },
+        )
+    }
+
+    @Test
+    fun aChangedBranchAlsoStartsOver() {
+        val record = twoFiles()
+        run(record)
+        transport.attempts.clear()
+        transport.committed.clear() // the other branch has none of it
+        val otherBranch = CaptureUploader(transport, TEST_CONFIG.copy(branch = "dev"), TEST_CLIENT)
+        // a record that claims to be complete for main is not complete for dev
+        val result = otherBranch.upload(saved.copy(readyUploaded = true)) { saved = it }
+        assertTrue(result is CaptureUploader.Result.Done)
+        assertEquals(4, transport.attempts.count { it.path.startsWith("inbox/") })
+    }
+
+    @Test
+    fun aLegacyRecordWithoutATargetStartsOverToo() {
+        val record = twoFiles().copy(idChecked = true, files = twoFiles().files.map { it.copy(uploaded = true) })
+        val result = run(record)
+        assertTrue(result is CaptureUploader.Result.Done)
+        assertEquals(4, transport.attempts.size)
+    }
+
+    // ---- ID collisions ----------------------------------------------------------------------
+
+    @Test
+    fun anExistingInboxFolderForTheIdCountsAsTaken() {
+        val record = twoFiles()
+        transport.existing += "inbox/${record.dirName}/capture.json" // somebody's folder with this very name
+        val result = run(record, uploader(newId = { "0badf00d" })) as CaptureUploader.Result.Done
+        assertEquals("0badf00d", result.record.captureId)
+        assertTrue(transport.committed.all { it.startsWith("inbox/20260101T123000Z-0badf00d/") })
+    }
+
+    @Test
+    fun whenNoFreeIdExistsTheCaptureFailsInsteadOfOverwriting() {
+        val record = twoFiles()
+        transport.getOverride = { path -> if (path.startsWith(".snapvault/processed/")) Reply.Http(200, "{}") else null }
+        val result = run(record, uploader(newId = { "0badf00d" }))
+        assertTrue(result is CaptureUploader.Result.Failed)
+        assertTrue(transport.attempts.isEmpty())
+    }
+
+    // ---- READY reply lost -------------------------------------------------------------------
+
+    private fun everythingButReady(): QueueRecord {
+        val r = twoFiles()
+        return r.copy(
+            target = "octo/vault@main",
+            idChecked = true,
+            manifestUploaded = true,
+            manifestB64 = b64("{}".toByteArray()),
+            files = r.files.map { it.copy(uploaded = true) },
+        )
+    }
+
+    @Test
+    fun readyIsNotWrittenAloneWhenTheFolderWasAlreadyProcessed() {
+        val record = everythingButReady()
+        transport.existing += ".snapvault/processed/${record.captureId}.json" // the Action finished and removed the folder
+        val result = run(record)
+        assertTrue(result is CaptureUploader.Result.Done)
+        assertTrue((result as CaptureUploader.Result.Done).record.readyUploaded)
+        assertTrue(transport.attempts.isEmpty())
+    }
+
+    @Test
+    fun readyIsNotWrittenAloneWhenTheFolderIsGoneAndNothingWasProcessed() {
+        val result = run(everythingButReady())
+        assertEquals(FailureKind.CONTENT_MISMATCH, (result as CaptureUploader.Result.Failed).kind)
+        assertTrue(transport.attempts.isEmpty())
+    }
+
+    @Test
+    fun readyThatLandedWithALostReplyIsAcceptedByItsEmptyBlob() {
+        val record = everythingButReady()
+        val dir = "inbox/${record.dirName}"
+        transport.existingBytes["$dir/READY"] = ByteArray(0)
+        transport.putHandler = { _, _ -> Reply.Http(422) }
+        assertTrue(run(record) is CaptureUploader.Result.Done)
+    }
+
+    // ---- manifest bytes ---------------------------------------------------------------------
+
+    @Test
+    fun theManifestIsStoredBeforeTheFirstPutAndSurvivesAnAppUpdate() {
+        val record = twoFiles()
+        transport.putHandler = { _, path -> if (path.endsWith("capture.json")) Reply.Http(503) else Reply.Http(201) }
+        var storedBeforeFirstPut = false
+        persistCalls.clear()
+        run(record)
+        storedBeforeFirstPut = persistCalls.indexOfFirst { it.manifestB64 != null } < persistCalls.indexOfFirst { it.files[0].uploaded }
+        assertTrue(storedBeforeFirstPut)
+
+        // The app was updated: another client version would build a different manifest.
+        val updated = CaptureUploader(transport, TEST_CONFIG, ClientInfo("snapvault-android", "9.9.9", "android")) { "00000001" }
+        transport.putHandler = { _, _ -> Reply.Http(201) }
+        assertTrue(updated.upload(saved) { saved = it } is CaptureUploader.Result.Done)
+        val manifests = transport.attempts.filter { it.path.endsWith("capture.json") }
+        assertEquals(manifests[0].bytes.toList(), manifests[1].bytes.toList())
+        assertTrue(String(manifests[1].bytes).contains("1.2.3"))
+    }
+
+    // ---- error text -------------------------------------------------------------------------
+
+    @Test
+    fun theTokenNeverAppearsInAResultDetail() {
+        transport.putHandler = { _, _ -> Reply.Http(400, "{\"message\":\"bad header Authorization: Bearer ${TEST_CONFIG.token} ${TEST_CONFIG.token}\"}") }
+        val failed = run(twoFiles()) as CaptureUploader.Result.Failed
+        assertFalse(failed.detail.contains(TEST_CONFIG.token))
+        assertFalse(failed.detail.contains("TESTTOKEN"))
     }
 }

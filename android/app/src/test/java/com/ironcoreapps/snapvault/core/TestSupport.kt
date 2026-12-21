@@ -41,9 +41,24 @@ class FakeTransport : GitHubTransport {
         return reply
     }
 
+    /** Files that exist in the repository with known content (their `sha`/`size` are reported). */
+    val existingBytes = mutableMapOf<String, ByteArray>()
+
+    /** Set to make every GET of this path fail like that. */
+    var getOverride: ((String) -> Reply?)? = null
+
     override fun getContents(config: RepoConfig, path: String): Reply {
         gets += path
-        return if (path in committed || path in existing) Reply.Http(200, "{}") else Reply.Http(404, "{\"message\":\"Not Found\"}")
+        getOverride?.invoke(path)?.let { return it }
+        val bytes = existingBytes[path]
+            ?: committed.lastOrNull { it == path }?.let { p -> attempts.last { it.path == p && it.reply is Reply.Http && it.reply.code in 200..299 }.bytes }
+        if (bytes != null) {
+            return Reply.Http(200, "{\"sha\":\"${Hashing.gitBlobSha1(bytes)}\",\"size\":${bytes.size}}")
+        }
+        if (path in existing) return Reply.Http(200, "{}")
+        val all = committed + existing + existingBytes.keys
+        if (all.any { it.startsWith("$path/") }) return Reply.Http(200, "[]") // a directory
+        return Reply.Http(404, "{\"message\":\"Not Found\"}")
     }
 
     override fun getRepository(config: RepoConfig): Reply = repositoryReply
@@ -92,7 +107,7 @@ object SchemaCheck {
 
     private val ID = Regex("^[0-9a-f]{8}$")
     private val CREATED = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-    private val URL = Regex("^https?://[^\\s]+$")
+    private val URL = Regex("^https?://(?:[^\\s/?#@]+@)?(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#:@\\[\\]]+)(?::[0-9]+)?(?:[/?#]\\S*)?$")
     private val SHA = Regex("^[0-9a-f]{64}$")
     private val NAME = Regex("^[^/\\\\\\u0000-\\u001f\\u007f]+$")
     private val DIR = Regex("^([0-9]{8}T[0-9]{6}Z)-([0-9a-f]{8})$")

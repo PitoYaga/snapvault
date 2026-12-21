@@ -119,6 +119,14 @@
     <string name="err_unsupported">Unsupported file type; it was not attached.</string>
     <string name="err_unreadable">The selected file could not be read; it was not attached.</string>
     <string name="err_copy_failed">Could not copy (%1$s): %2$s</string>
+    <string name="err_share_too_large">the file is over the %1$s copy limit</string>
+    <string name="err_uri_refused">only content shared by other apps is accepted</string>
+    <string name="err_content_mismatch">A file with the same name is already in the repository but its content differs, so nothing was published: %1$s</string>
+    <string name="video_too_long">a %1$d s video does not fit %2$s even at the lowest quality (left: %3$d kbps, floor: %4$d kbps)</string>
+    <string name="video_encode_failed">encoding failed: %1$s</string>
+    <string name="video_empty_output">the encoder produced an empty file</string>
+    <string name="video_lowest_res">does not fit even at the lowest resolution</string>
+    <string name="video_not_shrunk">could not be shrunk to the size limit</string>
 
     <!-- Upload errors -->
     <string name="err_bad_token">GitHub rejected the token (401). Create a new fine-grained token and paste it in Settings.</string>

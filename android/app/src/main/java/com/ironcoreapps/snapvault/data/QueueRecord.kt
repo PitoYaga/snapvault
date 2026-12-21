@@ -6,21 +6,22 @@ import java.time.Instant
 
 /** Why an upload did not (yet) succeed. The UI maps each kind to a localized message. */
 enum class FailureKind(
-    /** Retrying cannot help; the user has to act. */
-    val permanent: Boolean,
     /** Caused by settings (token, repository), not by this capture; fixing settings re-queues it. */
     val configLevel: Boolean = false,
 ) {
-    BAD_TOKEN(permanent = true, configLevel = true),
-    FORBIDDEN(permanent = true, configLevel = true),
-    NOT_FOUND(permanent = true, configLevel = true),
-    TOO_LARGE(permanent = true),
-    REJECTED(permanent = true),
-    PREPARE_FAILED(permanent = true),
-    NETWORK(permanent = false),
-    SERVER(permanent = false),
-    CONFLICT(permanent = false),
-    RATE_LIMITED(permanent = false),
+    BAD_TOKEN(configLevel = true),
+    FORBIDDEN(configLevel = true),
+    NOT_FOUND(configLevel = true),
+    TOO_LARGE,
+    REJECTED,
+    PREPARE_FAILED,
+
+    /** A file already in the repository differs from the local one (or the inbox folder vanished). */
+    CONTENT_MISMATCH,
+    NETWORK,
+    SERVER,
+    CONFLICT,
+    RATE_LIMITED,
 }
 
 enum class Status { PENDING, SENDING, SENT, ERROR }
@@ -77,6 +78,12 @@ data class QueueRecord(
     val sentAt: Long? = null,
     /** An `ERROR.md` appeared in the repository for this capture. */
     val processingFailed: Boolean = false,
+    /** `owner/repo@branch` the upload flags refer to; flags are void for any other target. */
+    val target: String? = null,
+    /** Base64 of the exact `capture.json` bytes, fixed before the first PUT and reused by every retry. */
+    val manifestB64: String? = null,
+    /** Last time [ProcessingCheck][com.ironcoreapps.snapvault.core.ProcessingCheck] looked at this record (epoch s). */
+    val lastCheckedAt: Long = 0,
 ) {
     /** Directory below `inbox/`. */
     val dirName: String get() = CaptureId.dirName(createdAt, captureId)
@@ -96,7 +103,10 @@ data class QueueRecord(
     val anythingUploaded: Boolean get() = files.any { it.uploaded } || manifestUploaded || readyUploaded
 
     companion object {
-        private val URL_PATTERN = Regex("^https?://[^\\s]+$")
+        /** Same grammar as `url` in spec/capture.schema.json: a host is mandatory. */
+        private val URL_PATTERN = Regex(
+            "^https?://(?:[^\\s/?#@]+@)?(?:\\[[0-9a-fA-F:.]+\\]|[^\\s/?#:@\\[\\]]+)(?::[0-9]+)?(?:[/?#]\\S*)?$",
+        )
 
         /** The trimmed text when it is exactly one http(s) URL, else null. */
         fun extractUrl(text: String?): String? = text?.trim()?.takeIf { URL_PATTERN.matches(it) }

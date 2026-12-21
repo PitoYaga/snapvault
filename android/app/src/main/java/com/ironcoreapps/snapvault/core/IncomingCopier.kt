@@ -32,7 +32,14 @@ object IncomingCopier {
         val url: String? get() = com.ironcoreapps.snapvault.data.QueueRecord.extractUrl(text)
     }
 
-    fun read(context: Context, intent: Intent): Incoming {
+    /** Hard ceiling for one shared file while copying (images/videos above the upload limit are shrunk later). */
+    const val MAX_SHARED_BYTES = 512L * 1024 * 1024
+
+    /**
+     * [cancelled] is polled while copying; when it turns true every partial copy is deleted and
+     * [java.util.concurrent.CancellationException] is thrown.
+     */
+    fun read(context: Context, intent: Intent, cancelled: () -> Boolean = { false }): Incoming {
         // PROCESS_TEXT (selected-text toolbar) has its own extra instead of EXTRA_TEXT.
         val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT))
             ?.toString()?.takeIf { it.isNotBlank() }
@@ -44,23 +51,35 @@ object IncomingCopier {
         val errors = ArrayList<String>()
         streamUris(intent).forEach { uri ->
             try {
-                parts += copyShared(context, uri, dir)
+                parts += copyShared(context, uri, dir, cancelled)
+            } catch (e: java.util.concurrent.CancellationException) {
+                parts.forEach { it.file.delete() }
+                throw e
             } catch (e: Exception) {
                 errors += context.getString(
                     R.string.err_copy_failed,
                     uri.lastPathSegment ?: "?",
-                    e.message ?: e.javaClass.simpleName,
+                    when (e) {
+                        is TooLarge -> context.getString(R.string.err_share_too_large, SizeMath.mb(MAX_SHARED_BYTES))
+                        is ForbiddenUri -> context.getString(R.string.err_uri_refused)
+                        else -> e.message ?: e.javaClass.simpleName
+                    },
                 )
             }
         }
         return Incoming(text, title, parts, errors)
     }
 
+    class TooLarge : IllegalArgumentException("shared file too large")
+
+    class ForbiddenUri : SecurityException("only content:// URIs of other apps are accepted")
+
     /**
      * Copies a picker result. [pdfOnly] selects the document picker (PDF) vs the media picker
      * (image/video); a PDF is refused while copying once it exceeds [limitBytes].
      */
     fun copyPicked(context: Context, uri: Uri, pdfOnly: Boolean, limitBytes: Long): Part {
+        if (!UriPolicy.isAllowed(uri.scheme, uri.authority, context.packageName)) throw ForbiddenUri()
         val name = displayName(context, uri)
         val providerMime = context.contentResolver.getType(uri)
         val target = File(incomingDir(context), UUID.randomUUID().toString() + "-" + AttachmentNames.sanitize(name))
@@ -81,7 +100,13 @@ object IncomingCopier {
                 val mime = AttachmentStream.mime(providerMime, fromName, n == 5 && signature.contentEquals("%PDF-".toByteArray()))
                 val accepted = if (pdfOnly) mime == "application/pdf" else mime.startsWith("image/") || mime.startsWith("video/")
                 if (!accepted) throw AttachmentStream.UnsupportedType()
-                target.outputStream().use { AttachmentStream.copy(input, it, if (mime == "application/pdf") limitBytes else null) }
+                target.outputStream().use {
+                    if (mime == "application/pdf") {
+                        AttachmentStream.copy(input, it, limitBytes)
+                    } else {
+                        AttachmentStream.copyLimited(input, it, MAX_SHARED_BYTES, TooLarge())
+                    }
+                }
                 if (target.length() == 0L) throw IllegalArgumentException("Empty file")
                 Part(target, name, mime, target.length())
             } ?: throw IllegalStateException("could not open stream")
@@ -142,14 +167,25 @@ object IncomingCopier {
         return uris.distinct()
     }
 
-    private fun copyShared(context: Context, uri: Uri, dir: File): Part {
+    private fun copyShared(context: Context, uri: Uri, dir: File, cancelled: () -> Boolean): Part {
+        // The share activity is exported: file:// (our private files) and our own providers are off limits.
+        if (!UriPolicy.isAllowed(uri.scheme, uri.authority, context.packageName)) throw ForbiddenUri()
         val name = displayName(context, uri)
         val mime = context.contentResolver.getType(uri) ?: mimeFromName(name)
         val target = File(dir, UUID.randomUUID().toString().take(8) + "-" + AttachmentNames.sanitize(name))
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            target.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IllegalStateException("could not open stream")
-        return Part(target, name, mime, target.length())
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output ->
+                    AttachmentStream.copyLimited(input, output, MAX_SHARED_BYTES, TooLarge()) {
+                        if (cancelled()) throw java.util.concurrent.CancellationException("share replaced")
+                    }
+                }
+            } ?: throw IllegalStateException("could not open stream")
+            return Part(target, name, mime, target.length())
+        } catch (e: Throwable) {
+            target.delete() // never leave a partial copy behind
+            throw e
+        }
     }
 
     private fun displayName(context: Context, uri: Uri): String {

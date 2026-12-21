@@ -21,6 +21,29 @@ object AttachmentStream {
         }
     }
 
+    /**
+     * Copies at most [maxBytes]: the first byte over the ceiling throws [tooLarge] while streaming, so a
+     * hostile or huge source never fills the disk. [checkpoint] runs once per chunk (cancellation hook).
+     */
+    fun copyLimited(
+        input: InputStream,
+        output: OutputStream,
+        maxBytes: Long,
+        tooLarge: Exception,
+        checkpoint: () -> Unit = {},
+    ) {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var total = 0L
+        while (true) {
+            checkpoint()
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) throw tooLarge
+            output.write(buffer, 0, read)
+        }
+    }
+
     /** Copies [input] to [output]; with [pdfLimitBytes] set, stops (throwing) once more bytes than that are read. */
     fun copy(input: InputStream, output: OutputStream, pdfLimitBytes: Long?) {
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

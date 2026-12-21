@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.net.toUri
+import com.ironcoreapps.snapvault.R
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.effect.Presentation
@@ -74,8 +75,13 @@ object VideoShrinker {
             val left = SizeMath.videoKbps(durationMs, limitBytes) ?: 0
             return Result(
                 source, bytes, false,
-                "a ${durationMs / 1000} s video does not fit ${SizeMath.mb(limitBytes)} even at the lowest quality " +
-                    "(left: $left kbps, floor: ${SizeMath.TIERS.last().floorKbps} kbps)",
+                context.getString(
+                    R.string.video_too_long,
+                    (durationMs / 1000).toInt(),
+                    SizeMath.mb(limitBytes),
+                    left,
+                    SizeMath.TIERS.last().floorKbps,
+                ),
             )
         }
 
@@ -95,23 +101,23 @@ object VideoShrinker {
                 val error = encoded.exceptionOrNull()
                 Log.w(LOG_TAG, "encoding failed: ${error?.javaClass?.simpleName}")
                 out.delete()
-                return Result(source, bytes, false, "encoding failed: ${error?.message?.take(100)}")
+                return Result(source, bytes, false, context.getString(R.string.video_encode_failed, error?.message?.take(100).orEmpty()))
             }
             val finalBytes = out.length()
             if (finalBytes < MIN_VALID_BYTES) {
                 out.delete()
-                return Result(source, bytes, false, "encoder produced an empty file")
+                return Result(source, bytes, false, context.getString(R.string.video_empty_output))
             }
             if (finalBytes <= target) {
                 return Result(out, finalBytes, true, "${SizeMath.mb(bytes)} → ${SizeMath.mb(finalBytes)} · ${height}p · $kbps kbps")
             }
             out.delete()
             val next = SizeMath.TIERS.firstOrNull { it.height < current.height }
-                ?: return Result(source, bytes, false, "does not fit even at the lowest resolution")
+                ?: return Result(source, bytes, false, context.getString(R.string.video_lowest_res))
             current = next
             kbps = maxOf(next.floorKbps, kbps * 3 / 4)
         }
-        return Result(source, bytes, false, "could not be shrunk to the size limit")
+        return Result(source, bytes, false, context.getString(R.string.video_not_shrunk))
     }
 
     /** Duration (ms) and pixel height; `(0, 0)` if unreadable (then only one attempt is made). */

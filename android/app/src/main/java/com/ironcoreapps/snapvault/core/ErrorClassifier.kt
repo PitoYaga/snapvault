@@ -27,7 +27,7 @@ sealed interface Outcome {
 object ErrorClassifier {
 
     fun classify(reply: Reply): Outcome = when (reply) {
-        is Reply.NetworkError -> Outcome.Retry(FailureKind.NETWORK, reply.message)
+        is Reply.NetworkError -> Outcome.Retry(FailureKind.NETWORK, Redact.scrub(reply.message).take(MAX_MESSAGE))
         is Reply.Http -> classify(reply)
     }
 
@@ -54,7 +54,7 @@ object ErrorClassifier {
     /** The `message` field of a GitHub error body, shortened; empty if there is none. */
     fun messageOf(body: String): String = runCatching {
         @Suppress("UNCHECKED_CAST")
-        ((Json.parse(body) as? Map<String, Any?>)?.get("message") as? String).orEmpty().take(MAX_MESSAGE)
+        Redact.scrub(((Json.parse(body) as? Map<String, Any?>)?.get("message") as? String).orEmpty()).take(MAX_MESSAGE)
     }.getOrDefault("")
 
     private const val MAX_MESSAGE = 160

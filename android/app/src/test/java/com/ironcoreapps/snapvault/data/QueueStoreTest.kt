@@ -1,0 +1,205 @@
+package com.ironcoreapps.snapvault.data
+
+import com.ironcoreapps.snapvault.core.FakeTransport
+import com.ironcoreapps.snapvault.core.ProcessingCheck
+import com.ironcoreapps.snapvault.core.Reply
+import com.ironcoreapps.snapvault.core.TEST_CONFIG
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class QueueStoreTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val root get() = File(tmp.root, "queue")
+    private val store by lazy { QueueStore(root) }
+
+    private fun capture(
+        hex: String = "a1b2c3d4",
+        now: Long = 1_767_270_600L,
+        names: List<String> = emptyList(),
+    ): QueueRecord {
+        val incoming = File(tmp.root, "incoming").apply { mkdirs() }
+        val drafts = names.map { n ->
+            val f = File(incoming, "$hex-$n").apply { writeText("data-$n") }
+            FileDraft(f.absolutePath, n, "application/octet-stream", f.length())
+        }
+        return QueueRecord.newCapture("note", null, "", null, drafts, now, hex)
+    }
+
+    // ---- atomic add -------------------------------------------------------------------------
+
+    @Test
+    fun addMovesFilesAndWritesTheRecordAsOneUnit() {
+        val record = capture(names = listOf("a.bin", "b.bin"))
+        val originals = record.files.map { File(it.path) }
+        val stored = store.add(record)
+
+        assertTrue(stored.files.all { File(it.path).isFile && File(it.path).parentFile.name == record.key })
+        assertTrue(originals.none { it.exists() })
+        assertEquals(stored, store.get(record.key))
+        assertEquals(listOf(record.key), root.list()!!.toList())
+    }
+
+    @Test
+    fun aFailedAddLeavesNoRecordAndKeepsTheOriginals() {
+        val record = capture(names = listOf("a.bin", "b.bin"))
+        File(record.files[1].path).delete() // second file vanished: the move cannot complete
+        val keptFirst = File(record.files[0].path)
+        val content = keptFirst.readText()
+
+        try {
+            store.add(record)
+            org.junit.Assert.fail("add should have failed")
+        } catch (_: Exception) {
+        }
+        assertNull(store.get(record.key))
+        assertTrue(store.list().isEmpty())
+        assertTrue("no staging folder is left", root.listFiles().orEmpty().isEmpty())
+        assertTrue("the original is restored", keptFirst.isFile)
+        assertEquals(content, keptFirst.readText())
+    }
+
+    @Test
+    fun staleStagingFoldersAreSweptAndNeverListed() {
+        File(root, "20260101T000000Z-deadbeef.adding").apply { mkdirs() }
+        File(root, "20260101T000000Z-deadbeef.adding/x").writeText("x")
+        assertTrue(store.list().isEmpty())
+        assertEquals(1, store.sweepStaging())
+        assertTrue(root.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun recordFileIsReplacedAtomicallyWithoutTempLeftovers() {
+        val stored = store.add(capture())
+        store.update(stored.copy(attempts = 3))
+        assertEquals(3, store.get(stored.key)!!.attempts)
+        assertEquals(listOf("record.json"), File(root, stored.key).list()!!.toList())
+    }
+
+    // ---- shared lock ------------------------------------------------------------------------
+
+    @Test
+    fun separateInstancesShareOneLock() {
+        val a = QueueStore(root)
+        val b = QueueStore(root)
+        val stored = a.add(capture())
+        val pool = Executors.newFixedThreadPool(8)
+        val start = CountDownLatch(1)
+        repeat(8) { i ->
+            pool.execute {
+                start.await()
+                repeat(25) { n ->
+                    val s = if (i % 2 == 0) a else b
+                    s.modifyAttempts(stored.key)
+                    if (n % 5 == 0) s.list()
+                }
+            }
+        }
+        start.countDown()
+        pool.shutdown()
+        assertTrue(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS))
+        // markSending is a read-modify-write: no lost update across instances.
+        assertEquals(8 * 25, a.get(stored.key)!!.attempts)
+    }
+
+    private fun QueueStore.modifyAttempts(key: String) {
+        markSending(key)
+    }
+
+    // ---- compaction ordering ----------------------------------------------------------------
+
+    @Test
+    fun theOriginalIsDeletedOnlyAfterTheRecordPointsAtTheCopy() {
+        val stored = store.add(capture(names = listOf("big.bin")))
+        val original = File(stored.files[0].path)
+        val small = File(original.parentFile, "big.small.bin").apply { writeText("s") }
+        val updated = stored.copy(files = listOf(stored.files[0].copy(path = small.absolutePath, prepared = true)))
+
+        assertTrue(store.commitPrepared(updated, original))
+
+        assertFalse(original.exists())
+        assertEquals(small.absolutePath, store.get(stored.key)!!.files[0].path)
+    }
+
+    @Test
+    fun theOriginalSurvivesWhenTheRecordCannotBeSaved() {
+        val stored = store.add(capture(names = listOf("big.bin")))
+        store.delete(stored.key) // user deleted the capture meanwhile; the folder is gone
+        val stray = File(tmp.root, "stray.bin").apply { writeText("keep") }
+
+        assertFalse(store.commitPrepared(stored, stray))
+        assertTrue("original is kept", stray.exists())
+    }
+
+    // ---- error text -------------------------------------------------------------------------
+
+    @Test
+    fun storedErrorDetailsNeverHoldATokenOrAHeader() {
+        val stored = store.add(capture())
+        val token = "ghp_" + "Q1w2E3r4T5y6U7i8O9p0A1s2"
+        val marked = store.markError(stored.key, FailureKind.REJECTED, "HTTP 400: Authorization: Bearer $token $token")!!
+        assertFalse(marked.errorDetail!!.contains(token))
+        assertFalse(store.get(stored.key)!!.errorDetail!!.contains(token))
+        val waiting = store.markWaiting(stored.key, FailureKind.NETWORK, "reset by peer $token")!!
+        assertFalse(waiting.errorDetail!!.contains(token))
+    }
+
+    @Test
+    fun targetManifestAndCheckTimeSurviveTheDiskFormat() {
+        val stored = store.add(capture()).copy(target = "o/r@main", manifestB64 = "e30=", lastCheckedAt = 42)
+        store.update(stored)
+        val back = store.get(stored.key)!!
+        assertEquals("o/r@main", back.target)
+        assertEquals("e30=", back.manifestB64)
+        assertEquals(42L, back.lastCheckedAt)
+    }
+
+    // ---- processing check rotation ----------------------------------------------------------
+
+    @Test
+    fun theProcessingCheckVisitsEveryCaptureInRotation() {
+        val now = 1_767_270_600L
+        val keys = (1..13).map { i ->
+            val r = store.add(capture(hex = "%08x".format(i), now = now - i * 60))
+            store.markSent(r.key)!!.key
+        }
+        val transport = FakeTransport()
+        val seen = linkedSetOf<String>()
+
+        ProcessingCheck.run(store, TEST_CONFIG, transport, now)
+        seen += transport.gets
+        assertEquals(10, transport.gets.size)
+
+        transport.gets.clear()
+        ProcessingCheck.run(store, TEST_CONFIG, transport, now + 60)
+        seen += transport.gets
+
+        assertEquals("every capture was looked at within two runs", keys.size, seen.size)
+        // an old capture is not starved: it was checked before any repeat
+        assertTrue(transport.gets.any { it.contains("-0000000d/") })
+    }
+
+    @Test
+    fun aFlaggedCaptureIsMarkedAndNotAskedAgain() {
+        val now = 1_767_270_600L
+        val r = store.add(capture(now = now - 60))
+        store.markSent(r.key)
+        val transport = FakeTransport()
+        transport.getOverride = { Reply.Http(200, "{}") }
+        assertEquals(1, ProcessingCheck.run(store, TEST_CONFIG, transport, now))
+        assertTrue(store.get(r.key)!!.processingFailed)
+        transport.gets.clear()
+        assertEquals(0, ProcessingCheck.run(store, TEST_CONFIG, transport, now))
+        assertTrue(transport.gets.isEmpty())
+    }
+}
