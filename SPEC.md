@@ -48,7 +48,10 @@ mime (nonempty MIME type), size (byte count), sha256 (lowercase hexadecimal
 SHA-256 of the exact bytes). Names must avoid directory separators and the
 reserved names capture.json, READY and ERROR.md. Any capture kind may include
 attachments. The default maximum is 25 MB (25,000,000 bytes) per file,
-configurable via max_file_mb. The processor checks sizes and hashes.
+configurable via max_file_mb. A capture may carry at most 100 attachments
+(max_attachments) and 200 MB (200,000,000 bytes) of attachments in total
+(max_capture_mb); a capture over either limit fails. The processor checks
+sizes and hashes.
 
 The action processes only directories containing READY. It creates a Markdown
 note and copies attachments into the configured attachment directory under the

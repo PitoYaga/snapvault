@@ -33,7 +33,9 @@ clients may create invalid captures, and processing may be interrupted.
 - Capture URL syntax follows a shared schema pattern, with additional Python
   URL parsing and fetch-time checks. ECMA and Python parsing edge cases can
   differ, and schema acceptance alone does not guarantee fetch eligibility.
-- Capture validation checks paths, file types, sizes and checksums. Pending
+- Capture validation checks paths, file types, sizes and checksums, and caps
+  the attachment count and total attachment size per capture so a capture
+  cannot exhaust the runner's disk. Pending
   records track output paths and digests; existing attachments without
   recorded ownership are rejected. Legacy pending records can recover
   a matching note, but existing attachments require manual resolution.

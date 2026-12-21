@@ -41,6 +41,8 @@ DEFAULTS = {
     "user_agent": default_user_agent(),
     "after_process": "delete",
     "max_file_mb": 25,
+    "max_capture_mb": 200,
+    "max_attachments": 100,
     "embed_remote_images": False,
 }
 
@@ -119,19 +121,27 @@ def valid_name(name):
     )
 
 
-def parse_limit(value):
+def parse_limit(value, key="max_file_mb"):
     try:
         if isinstance(value, bool):
             raise InvalidOperation
         limit = Decimal(str(value)) * 1_000_000
     except InvalidOperation:
-        raise ValueError("Invalid max_file_mb") from None
+        raise ValueError(f"Invalid {key}") from None
     if not limit.is_finite() or limit <= 0:
-        raise ValueError("Invalid max_file_mb")
+        raise ValueError(f"Invalid {key}")
     return int(limit)
 
 
-def validate(folder, maximum):
+def parse_count(value, key):
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"Invalid {key}")
+    return value
+
+
+def validate(folder, maximum, max_total=None, max_count=None):
+    max_total = parse_limit(DEFAULTS["max_capture_mb"]) if max_total is None else max_total
+    max_count = DEFAULTS["max_attachments"] if max_count is None else max_count
     with open_regular(folder / "READY") as stream:
         if os.fstat(stream.fileno()).st_size:
             raise ValueError("Expected an empty READY file")
@@ -175,7 +185,10 @@ def validate(folder, maximum):
     files = capture["files"]
     if not isinstance(files, list) or (kind == "file" and not files):
         raise ValueError("Invalid files list")
+    if len(files) > max_count:
+        raise ValueError(f"Too many attachments: {len(files)} (limit {max_count})")
     seen = set()
+    total = 0
     for item in files:
         if not isinstance(item, dict):
             raise TypeError("Invalid attachment entry")
@@ -187,6 +200,11 @@ def validate(folder, maximum):
             size = os.fstat(stream.fileno()).st_size
             if size > maximum:
                 raise ValueError(f"Attachment exceeds size limit: {name}")
+            total += size
+            if total > max_total:
+                raise ValueError(
+                    f"Attachments exceed the total size limit of {max_total} bytes: {name}"
+                )
             if type(item["size"]) is not int or size != item["size"]:
                 raise ValueError(f"Attachment size mismatch: {name}")
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -328,6 +346,8 @@ class Settings:
     dry_run: bool
     http: Any
     changes: set
+    max_total: int | None = None
+    max_count: int | None = None
 
 
 def load_config(root):
@@ -518,7 +538,7 @@ def cleanup_capture(settings, folder):
 
 
 def handle(settings, folder):
-    capture = validate(folder, settings.maximum)
+    capture = validate(folder, settings.maximum, settings.max_total, settings.max_count)
     identifier = capture["id"]
     marker = inside(settings.root, Path(".snapvault/processed") / f"{identifier}.json")
     if os.path.lexists(marker):
@@ -567,6 +587,8 @@ def process(root, dry_run=False, http=None, changes=None):
         root, config, template, inside(root, config["notes_dir"]),
         inside(root, config["attachments_dir"]), parse_limit(config["max_file_mb"]),
         dry_run, http, set() if changes is None else changes,
+        parse_limit(config["max_capture_mb"], "max_capture_mb"),
+        parse_count(config["max_attachments"], "max_attachments"),
     )
     inbox = root / "inbox"
     if inbox.is_symlink() or (inbox.exists() and not inbox.is_dir()):

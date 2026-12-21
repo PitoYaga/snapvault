@@ -120,6 +120,48 @@ def test_invalid_size_config(repo, value):
         process(repo)
 
 
+def test_total_attachment_size_limit(repo):
+    names = ("a.png", "b.png", "c.png")
+    folder = capture(repo, attachment=True, names=names)
+    total = len(DATA) * 3
+    (repo / "snapvault.yml").write_text(f"max_capture_mb: {total - 1}e-6\n")
+    assert process(repo) == 1
+    assert "total size limit" in error_text(folder)
+    assert not (repo / "notes").exists()
+    (repo / "snapvault.yml").write_text(f"max_capture_mb: {total}e-6\n")
+    assert process(repo) == 0
+    assert len(list((repo / "notes/attachments/a1b2c3d4").iterdir())) == 3
+
+
+def test_attachment_count_limit(repo):
+    names = ("a.png", "b.png", "c.png")
+    folder = capture(repo, attachment=True, names=names)
+    (repo / "snapvault.yml").write_text("max_attachments: 2\n")
+    assert process(repo) == 1
+    assert "Too many attachments" in error_text(folder)
+    assert not (repo / "notes").exists()
+    (repo / "snapvault.yml").write_text("max_attachments: 3\n")
+    assert process(repo) == 0
+
+
+def test_default_attachment_count_limit(repo):
+    names = tuple(f"f{index}.png" for index in range(101))
+    folder = capture(repo, attachment=True, names=names)
+    assert process(repo) == 1
+    assert "Too many attachments" in error_text(folder)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("max_capture_mb", "0"), ("max_capture_mb", "abc"),
+    ("max_attachments", "0"), ("max_attachments", "1.5"), ("max_attachments", "true"),
+])
+def test_invalid_capture_limit_config(repo, key, value):
+    capture(repo)
+    (repo / "snapvault.yml").write_text(f"{key}: {value}\n")
+    with pytest.raises(ValueError, match=key):
+        process(repo)
+
+
 def test_obsidian_template(repo):
     capture(repo, attachment=True)
     (repo / "snapvault.yml").write_text("template: templates/examples/obsidian-inbox-card.md\n")
