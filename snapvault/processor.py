@@ -452,6 +452,7 @@ def commit(settings, folder, capture, note, source, marker):
         "note": str(target.relative_to(root)),
         "sha256": entries[str(target.relative_to(root))],
         "files": entries,
+        "capture_sha256": capture_digest(capture),
     })
     created = []
     try:
@@ -483,6 +484,24 @@ def commit(settings, folder, capture, note, source, marker):
         settings.changes.add(pending)
 
 
+def capture_digest(capture):
+    """Hash the whole manifest, which includes every attachment name, size and SHA-256."""
+    canonical = json.dumps(capture, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def recorded_capture_digest(marker):
+    """Return the manifest digest stored in a completion record, or None for legacy records."""
+    try:
+        with open_regular(marker) as stream:
+            digest = json.load(stream).get("capture_sha256")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+        return digest
+    return None
+
+
 def cleanup_capture(settings, folder):
     files = [path for path in folder.rglob("*") if path.is_file() or path.is_symlink()]
     destination = settings.root / "processed" / folder.name
@@ -503,6 +522,12 @@ def handle(settings, folder):
     identifier = capture["id"]
     marker = inside(settings.root, Path(".snapvault/processed") / f"{identifier}.json")
     if os.path.lexists(marker):
+        recorded = recorded_capture_digest(marker)
+        if recorded is not None and recorded != capture_digest(capture):
+            raise ValueError(
+                f"Capture id {identifier} was already processed with different content; "
+                "this capture was not processed. Submit it again with a new id"
+            )
         if not settings.dry_run:
             cleanup_capture(settings, folder)
         return

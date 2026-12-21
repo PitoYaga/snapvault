@@ -516,6 +516,41 @@ def test_move_mode_resubmission_is_idempotent(repo):
     assert process(repo) == 0
 
 
+def test_same_id_different_content_is_reported_not_deleted(repo):
+    capture(repo)
+    assert process(repo) == 0
+    note = repo / "notes/2026-01-01-hello-world.md"
+    original = note.read_text()
+    folder = capture(repo, extra={"text": "Completely different text"})
+    assert process(repo, dry_run=True) == 1
+    assert folder.exists()
+    assert process(repo) == 1
+    assert "different content" in error_text(folder)
+    assert (folder / "capture.json").exists()
+    assert note.read_text() == original
+    assert len(list((repo / "notes").glob("*.md"))) == 1
+
+
+def test_same_id_different_attachment_is_reported(repo):
+    capture(repo, attachment=True)
+    assert process(repo) == 0
+    folder = capture(repo, attachment=True, names=("other.png",))
+    assert process(repo) == 1
+    assert "different content" in error_text(folder)
+
+
+def test_legacy_completion_record_without_digest_stays_idempotent(repo):
+    capture(repo)
+    assert process(repo) == 0
+    marker = repo / ".snapvault/processed/a1b2c3d4.json"
+    record = json.loads(marker.read_text())
+    del record["capture_sha256"]
+    marker.write_text(json.dumps(record))
+    folder = capture(repo, extra={"text": "Completely different text"})
+    assert process(repo) == 0
+    assert not folder.exists()
+
+
 def test_move_cleanup_retries_after_interruption(repo, monkeypatch):
     (repo / "snapvault.yml").write_text("after_process: move\n")
     folder = capture(repo)

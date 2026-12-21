@@ -53,7 +53,11 @@ configurable via max_file_mb. The processor checks sizes and hashes.
 The action processes only directories containing READY. It creates a Markdown
 note and copies attachments into the configured attachment directory under the
 capture ID. A committed completion record in .snapvault/processed prevents
-duplicate notes even if an ID is submitted again. Keep these records. On
+duplicate notes even if an ID is submitted again with identical content. Keep
+these records. They store a digest of the manifest, so a capture that reuses a
+processed ID with different content fails with ERROR.md and stays in inbox
+instead of being deleted; resubmit it under a new ID. Records written by older
+versions have no digest and still accept any resubmission silently. On
 success the original capture directory is deleted by default, or moved to
 processed/ when after_process is move. On failure the capture stays in inbox
 with ERROR.md describing the error. Correct the failed payload or environment
