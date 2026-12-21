@@ -1,0 +1,23 @@
+# Exact versions used by CI and the processing workflow (pip install -c).
+# This is a constraints file: it pins versions but does not install anything
+# by itself. Update it deliberately, for example:
+#   python -m pip install --upgrade '.[dev]' && python -m pip freeze --exclude-editable
+# then review the diff and run the tests before committing.
+attrs==26.1.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+iniconfig==2.3.1
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+PyYAML==6.0.5
+referencing==0.37.0
+requests==2.34.2
+rpds-py==2026.9.1
+ruff==0.17.8
+typing_extensions==4.16.0
+urllib3==2.8.1
