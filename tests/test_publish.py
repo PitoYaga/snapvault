@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from snapvault import publish
 
 
-def test_retry_processes_and_pushes_three_times(tmp_path, monkeypatch):
+def test_retry_processes_and_pushes_three_times(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     changes = tmp_path / "notes/[literal].md"
     changes.parent.mkdir()
@@ -20,11 +20,15 @@ def test_retry_processes_and_pushes_three_times(tmp_path, monkeypatch):
         calls.append((args, kwargs))
         command = args[1]
         code = int(command == "diff" or (command == "push" and len(runs) < 3))
-        return SimpleNamespace(returncode=code)
+        return SimpleNamespace(returncode=code, stderr=b"error\n::warning::injected",
+                               check_returncode=lambda: None)
 
     monkeypatch.setattr(publish, "process", process)
     monkeypatch.setattr(publish.subprocess, "run", git)
     assert publish.publish("main") == 1
+    output = capsys.readouterr().out
+    assert r"Git: error\x0a::warning::injected" in output
+    assert "\n::warning::injected" not in output
     assert len(runs) == 3
     assert sum(args[1] == "commit" for args, _ in calls) == 3
     assert sum(args[1] == "push" for args, _ in calls) == 3

@@ -4,14 +4,20 @@ import os
 import subprocess
 from pathlib import Path
 
-from snapvault.processor import process
+from snapvault.processor import log_text, process
 
 
 def publish(branch):
     root = Path.cwd()
 
     def git(*args, check=False, **kwargs):
-        return subprocess.run(["git", *args], cwd=root, check=check, **kwargs)
+        kwargs.setdefault("stderr", subprocess.PIPE)
+        result = subprocess.run(["git", *args], cwd=root, check=False, **kwargs)
+        if result.stderr:
+            print(f"Git: {log_text(os.fsdecode(result.stderr))}")
+        if check:
+            result.check_returncode()
+        return result
 
     for attempt in range(3):
         changes = set()

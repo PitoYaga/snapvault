@@ -37,8 +37,8 @@ clients may create invalid captures, and processing may be interrupted.
   the attachment count and total attachment size per capture so a capture
   cannot exhaust the runner's disk. Pending
   records track output paths and digests; existing attachments without
-  recorded ownership are rejected. Legacy pending records can recover
-  a matching note, but existing attachments require manual resolution.
+  recorded ownership are rejected. Pending and completion records must
+  contain a valid digest matching the capture manifest before recovery or cleanup.
 - File reads use directory descriptors and reject symbolic links throughout
   the path. Atomic writes use unique temporary files and check parent
   components. Directory creation, renames and recursive cleanup still use

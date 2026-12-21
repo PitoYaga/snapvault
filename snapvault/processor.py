@@ -433,6 +433,7 @@ def commit(settings, folder, capture, note, source, marker):
     previous = None
     had_pending = os.path.lexists(pending)
     if had_pending:
+        require_capture_digest(pending, capture)
         target, recorded, previous = read_pending(pending, settings)
         if os.path.lexists(target):
             if recorded is None or file_digest(target) != recorded:
@@ -523,16 +524,20 @@ def capture_digest(capture):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def recorded_capture_digest(marker):
-    """Return the manifest digest stored in a completion record, or None for legacy records."""
+def require_capture_digest(marker, capture):
+    """Require explicit ownership of the complete manifest before recovery."""
     try:
         with open_regular(marker) as stream:
             digest = json.load(stream).get("capture_sha256")
-    except (OSError, ValueError, AttributeError):
-        return None
-    if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
-        return digest
-    return None
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ValueError(f"Unreadable capture record {marker.name}") from exc
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"Missing or invalid capture digest in {marker.name}")
+    if digest != capture_digest(capture):
+        raise ValueError(
+            f"Capture id {capture['id']} has a record with different content; "
+            "submit it again with a new id"
+        )
 
 
 def cleanup_capture(settings, folder):
@@ -555,12 +560,7 @@ def handle(settings, folder):
     identifier = capture["id"]
     marker = inside(settings.root, Path(".snapvault/processed") / f"{identifier}.json")
     if os.path.lexists(marker):
-        recorded = recorded_capture_digest(marker)
-        if recorded is not None and recorded != capture_digest(capture):
-            raise ValueError(
-                f"Capture id {identifier} was already processed with different content; "
-                "this capture was not processed. Submit it again with a new id"
-            )
+        require_capture_digest(marker, capture)
         if not settings.dry_run:
             cleanup_capture(settings, folder)
         return
@@ -583,13 +583,46 @@ def describe(exc):
     return str(exc) or exc.__class__.__name__
 
 
-def report_error(root, folder, message):
+def error_report(settings, folder, message):
+    # Keep the fingerprint stable across checkouts. Bound hashing by the same
+    # payload limits as validation, including for malformed captures.
+    entries = []
+    remaining = settings.max_total + MANIFEST_LIMIT
+    for path in sorted(folder.iterdir()):
+        if path.name == "ERROR.md":
+            continue
+        try:
+            with open_regular(path) as stream:
+                size = os.fstat(stream.fileno()).st_size
+                limit = MANIFEST_LIMIT if path.name == "capture.json" else settings.maximum
+                digest = None
+                if size <= min(limit, remaining):
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    remaining -= size
+                entries.append((path.name, size, digest))
+        except (OSError, ValueError):
+            entries.append((path.name, None, None))
+    fingerprint = hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+    return f"# Processing failed\n\n{one_line(message)}\n\n<!-- capture: {fingerprint} -->\n"
+
+
+def report_error(settings, folder, message):
+    """Return whether this failure has already been reported."""
+    path = folder / "ERROR.md"
     try:
-        atomic_write(
-            folder / "ERROR.md", f"# Processing failed\n\n{one_line(message)}\n", root
-        )
+        content = error_report(settings, folder, message)
+        try:
+            with open_regular(path) as stream:
+                previous = stream.read(len(content.encode("utf-8")) + 1)
+            if previous == content.encode("utf-8"):
+                return True
+        except (OSError, ValueError):
+            pass
+        atomic_write(path, content, settings.root)
+        settings.changes.add(path)
     except Exception as exc:  # noqa: BLE001 - never let reporting stop other captures
         print(f"Could not write ERROR.md for {log_text(folder.name)}: {log_text(exc)}")
+    return False
 
 
 def process(root, dry_run=False, http=None, changes=None):
@@ -622,11 +655,10 @@ def process(root, dry_run=False, http=None, changes=None):
         try:
             handle(settings, folder)
         except Exception as exc:  # noqa: BLE001 - isolate failures per capture
-            failures += 1
             message = describe(exc)
-            print(f"Failed {log_text(folder.name)}: {log_text(message)}")
-            if not dry_run:
-                report_error(root, folder, message)
-                if (folder / "ERROR.md").is_file():
-                    settings.changes.add(folder / "ERROR.md")
+            if not dry_run and report_error(settings, folder, message):
+                print(f"::warning::{log_text(folder.name)}: {log_text(message)}")
+            else:
+                failures += 1
+                print(f"Failed {log_text(folder.name)}: {log_text(message)}")
     return failures

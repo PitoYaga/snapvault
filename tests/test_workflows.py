@@ -41,3 +41,8 @@ def test_every_declared_dependency_is_pinned():
     for requirement in declared:
         name = re.match(r"[A-Za-z0-9_.-]+", requirement)[0]
         assert re.sub(r"[-_.]+", "-", name).lower() in pins, name
+
+
+def test_build_dependencies_are_exactly_pinned():
+    build = tomllib.loads((ROOT / "pyproject.toml").read_text())["build-system"]
+    assert all(re.fullmatch(r"[\w-]+==[\d.]+", requirement) for requirement in build["requires"])

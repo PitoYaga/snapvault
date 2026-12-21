@@ -59,12 +59,17 @@ capture ID. A committed completion record in .snapvault/processed prevents
 duplicate notes even if an ID is submitted again with identical content. Keep
 these records. They store a digest of the manifest, so a capture that reuses a
 processed ID with different content fails with ERROR.md and stays in inbox
-instead of being deleted; resubmit it under a new ID. Records written by older
-versions have no digest and still accept any resubmission silently. On
+instead of being deleted; resubmit it under a new ID. Completion and pending
+records must contain a valid matching manifest digest to allow recovery or
+cleanup. Missing, invalid or unreadable digests cause processing to fail. On
 success the original capture directory is deleted by default, or moved to
 processed/ when after_process is move. On failure the capture stays in inbox
 with ERROR.md describing the error. Correct the failed payload or environment
-and dispatch processing again. A dry run previews outcomes without writing.
+and dispatch processing again. An unchanged failure already recorded in ERROR.md
+produces a warning on subsequent runs while other captures are processed.
+A changed payload or error is reported as a new failure. Removing ERROR.md
+resets the failure report. Processing retries ready captures on each run.
+A dry run previews outcomes without writing.
 `snapvault new --url URL | --text TEXT [--title T] [--repo-root DIR]` writes a
 validated, READY capture to the inbox and prints its path; `--title` is stored
 as the optional `note`. Processing prints each created note's path, or a short

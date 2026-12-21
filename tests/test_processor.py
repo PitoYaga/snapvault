@@ -489,6 +489,7 @@ def test_recovery_from_crash_keeps_owned_note(repo):
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
     (state / "a1b2c3d4.pending").write_text(json.dumps({
+        "capture_sha256": processor.capture_digest(validate(folder, 10**9)),
         "note": "notes/custom.md", "sha256": hashlib.sha256(existing.encode()).hexdigest(),
         "files": {"notes/custom.md": hashlib.sha256(existing.encode()).hexdigest(),
                   "notes/attachments/a1b2c3d4/image.png": hashlib.sha256(DATA).hexdigest()},
@@ -502,10 +503,13 @@ def test_recovery_from_crash_keeps_owned_note(repo):
 
 
 def test_recovery_writes_note_when_crash_happened_before_it(repo):
-    capture(repo)
+    folder = capture(repo)
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
-    (state / "a1b2c3d4.pending").write_text(json.dumps({"note": "notes/chosen.md"}))
+    (state / "a1b2c3d4.pending").write_text(json.dumps({
+        "note": "notes/chosen.md",
+        "capture_sha256": processor.capture_digest(validate(folder, 10**9)),
+    }))
     assert process(repo) == 0
     assert "Hello: world" in (repo / "notes/chosen.md").read_text()
     assert (state / "a1b2c3d4.json").exists()
@@ -519,6 +523,7 @@ def test_pending_record_never_overwrites_foreign_note(repo):
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
     (state / "a1b2c3d4.pending").write_text(json.dumps({
+        "capture_sha256": processor.capture_digest(validate(folder, 10**9)),
         "note": "notes/mine.md", "sha256": hashlib.sha256(b"other").hexdigest(),
     }))
     assert process(repo) == 1
@@ -533,7 +538,10 @@ def test_pending_record_without_hash_never_overwrites_note(repo):
     (repo / "notes/mine.md").write_text("precious")
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
-    (state / "a1b2c3d4.pending").write_text(json.dumps({"note": "notes/mine.md"}))
+    (state / "a1b2c3d4.pending").write_text(json.dumps({
+        "note": "notes/mine.md",
+        "capture_sha256": processor.capture_digest(validate(folder, 10**9)),
+    }))
     assert process(repo) == 1
     assert (repo / "notes/mine.md").read_text() == "precious"
     assert "not owned" in error_text(folder)
@@ -596,16 +604,75 @@ def test_same_id_different_attachment_is_reported(repo):
     assert "different content" in error_text(folder)
 
 
-def test_legacy_completion_record_without_digest_stays_idempotent(repo):
+@pytest.mark.parametrize("record", ["missing", "invalid", "broken", "unreadable"])
+@pytest.mark.parametrize("suffix", ["json", "pending"])
+def test_invalid_capture_record_never_deletes_capture(repo, record, suffix):
+    folder = capture(repo)
+    marker = repo / f".snapvault/processed/a1b2c3d4.{suffix}"
+    marker.parent.mkdir(parents=True)
+    if record == "unreadable":
+        marker.mkdir()
+    else:
+        payload = {"note": "notes/chosen.md"}
+        if record == "invalid":
+            payload["capture_sha256"] = "bad"
+        marker.write_text("{" if record == "broken" else json.dumps(payload))
+    assert process(repo) == 1
+    assert folder.exists()
+    assert error_text(folder)
+
+
+@pytest.mark.parametrize("change", ["bytes", "order"])
+def test_same_id_changed_attachment_manifest(repo, change):
+    capture(repo, attachment=True, names=("one.png", "two.png"))
+    assert process(repo) == 0
+    folder = capture(repo, attachment=True, names=("one.png", "two.png"))
+    manifest = json.loads((folder / "capture.json").read_text())
+    if change == "bytes":
+        data = b"different bytes"
+        (folder / "one.png").write_bytes(data)
+        manifest["files"][0].update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    else:
+        manifest["files"].reverse()
+    (folder / "capture.json").write_text(json.dumps(manifest))
+    assert process(repo) == 1
+    assert "different content" in error_text(folder)
+    assert folder.exists()
+
+
+def test_pending_with_different_manifest_never_adopts_note(repo):
     capture(repo)
     assert process(repo) == 0
     marker = repo / ".snapvault/processed/a1b2c3d4.json"
-    record = json.loads(marker.read_text())
-    del record["capture_sha256"]
-    marker.write_text(json.dumps(record))
-    folder = capture(repo, extra={"text": "Completely different text"})
+    pending = marker.with_suffix(".pending")
+    marker.rename(pending)
+    original = pending.read_bytes()
+    folder = capture(repo, extra={"text": "different text"})
+    assert process(repo) == 1
+    assert "different content" in error_text(folder)
+    assert folder.exists()
+    assert pending.read_bytes() == original
+    assert not marker.exists()
+
+
+def test_repeated_failure_warns_and_changed_capture_fails_again(repo, capsys):
+    capture(repo)
     assert process(repo) == 0
-    assert not folder.exists()
+    folder = capture(repo, extra={"text": "different text"})
+    assert process(repo) == 1
+    capsys.readouterr()
+    good = capture(repo, ident="00000002")
+    assert process(repo) == 0
+    assert "::warning::" in capsys.readouterr().out
+    assert not good.exists()
+    (folder / "ERROR.md").unlink()
+    assert process(repo) == 1
+    manifest = json.loads((folder / "capture.json").read_text())
+    manifest["text"] = "another different text"
+    (folder / "capture.json").write_text(json.dumps(manifest))
+    assert process(repo) == 1
+    shutil.rmtree(folder)
+    assert process(repo) == 0
 
 
 def test_move_cleanup_retries_after_interruption(repo, monkeypatch):

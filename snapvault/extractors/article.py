@@ -1,5 +1,6 @@
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import cached_property
 from html.parser import HTMLParser
 from itertools import chain
 from urllib.parse import urljoin
@@ -33,6 +34,8 @@ CONTAINERS = {
 }
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 BLOCK_TAGS = CONTAINERS | HEADINGS | {"p", "pre", "blockquote", "ul", "ol"}
+PARAGRAPH_BOUNDARIES = CONTAINERS | HIDDEN | {"ul", "ol"}
+LIST_BOUNDARIES = {"ul", "ol"} | HIDDEN
 MAX_DEPTH = 32  # open elements kept in the tree
 MAX_OVERFLOW = 256  # unclosed elements tracked beyond MAX_DEPTH before the page is rejected
 
@@ -44,10 +47,16 @@ class Element:
     children: list = field(default_factory=list)
 
 
+    @cached_property
+    def noise(self):
+        classes = (self.attrs.get("class") or "").lower().split()
+        roles = (self.attrs.get("role") or "").lower().split()
+        return bool(NOISE.intersection(classes) or
+                    (NOISE | {"navigation", "note"}).intersection(roles))
+
+
 def is_noise(node):
-    classes = (node.attrs.get("class") or "").lower().split()
-    roles = (node.attrs.get("role") or "").lower().split()
-    return bool(NOISE.intersection(classes) or (NOISE | {"navigation", "note"}).intersection(roles))
+    return node.noise
 
 
 def is_hidden(node):
@@ -63,26 +72,31 @@ class ArticleParser(HTMLParser):
         self.main = None
         self.overflow = []
         self.overflow_counts = Counter()
+        self.svg_depth = 0
 
     def handle_starttag(self, tag, attrs):
+        if tag == "svg":
+            self.svg_depth += 1
+        if self.svg_depth:
+            return
         # HTMLParser leaves optional paragraph and list-item end tags open.
         if tag in BLOCK_TAGS:
             for ancestor in reversed(self.overflow):
                 if ancestor == "p":
                     self.handle_endtag("p")
                     break
-                if ancestor in CONTAINERS | HIDDEN | {"ul", "ol"}:
+                if ancestor in PARAGRAPH_BOUNDARIES:
                     break
             else:
                 for parent in reversed(self.stack):
                     if parent.tag == "p":
                         self.handle_endtag("p")
                         break
-                    if parent.tag in CONTAINERS | HIDDEN | {"ul", "ol"}:
+                    if parent.tag in PARAGRAPH_BOUNDARIES:
                         break
         if tag == "li":
             for ancestor in chain(reversed(self.overflow), (node.tag for node in reversed(self.stack))):
-                if ancestor in {"ul", "ol"} | HIDDEN:
+                if ancestor in LIST_BOUNDARIES:
                     break
                 if ancestor == "li":
                     self.handle_endtag("li")
@@ -114,6 +128,10 @@ class ArticleParser(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        if self.svg_depth:
+            if tag == "svg":
+                self.svg_depth -= 1
+            return
         if tag in VOID:
             return
         if self.overflow_counts[tag]:
@@ -131,7 +149,7 @@ class ArticleParser(HTMLParser):
                 break
 
     def handle_data(self, data):
-        if not self.overflow:
+        if not self.overflow and not self.svg_depth:
             self.stack[-1].children.append(data)
 
 

@@ -145,9 +145,9 @@ def test_article_depth_and_optional_end_tags():
     assert body.endswith("last")
 
 
-@pytest.mark.parametrize("flood", ["<h1>x</h1>", "<li>x", "<p>x"])
+@pytest.mark.parametrize("flood", ["<h1>x</h1>", "<li>x</li>", "<p>x</p>"])
 def test_hostile_nesting_finishes_quickly_with_fallback(tmp_path, flood):
-    html = "<main>" + "<span>" * 9000 + flood * 9000
+    html = "<main>" + "<span>" * 250 + flood * 9000 + "<span>" * 300
     started = time.monotonic()
     note, source = extract(
         {"kind": "url", "url": "https://example.org/bad"}, Context(tmp_path, StubHTTP(html))
@@ -174,3 +174,29 @@ def test_article_blocks_inside_wrappers():
     )
     assert "```\ncode\n```" in body and "```\nmore\n```" in body
     assert "## Heading" in body and "- item\n- extra" in body
+
+
+def test_long_ancestor_class_is_parsed_once():
+    from snapvault.extractors.article import ArticleParser
+
+    class CountingClass(str):
+        calls = 0
+
+        def lower(self):
+            self.calls += 1
+            return super().lower()
+
+    classes = CountingClass("navbox " + "word " * 30000)
+    parser = ArticleParser()
+    parser.handle_starttag("div", [("class", classes)])
+    parser.feed("<main>hidden</main>" * 5000 + "</div><main>visible</main>")
+    assert classes.calls == 1
+    assert parser.main.children == ["visible"]
+
+
+def test_deep_svg_preserves_article_text():
+    _, body = parse_article(
+        "<main><p>before</p><svg>" + "<g>" * 300 + "<text>hidden</text>"
+        + "</g>" * 300 + "</svg><p>after</p></main>"
+    )
+    assert body == "before\n\nafter"
