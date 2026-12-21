@@ -5,16 +5,26 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import requests
+from requests.structures import CaseInsensitiveDict
 
 MAX_BYTES = 5_000_000
 MAX_REDIRECTS = 5
 TOTAL_TIMEOUT = 30.0
 REDIRECT_CODES = {301, 302, 303, 307, 308}
+
+
+def default_user_agent():
+    try:
+        release = version("snapvault")
+    except PackageNotFoundError:
+        release = "dev"
+    return f"snapvault/{release} (+https://github.com/bilalfarukozdemir/snapvault)"
 
 
 class FetchError(OSError):
@@ -27,6 +37,39 @@ class Note:
     blocks: list
     metadata: dict[str, Any] = field(default_factory=dict)
     attachments: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def fallback_title(url):
+    parts = urlsplit(url)
+    host = parts.hostname or "Link"
+    path = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1]).replace("_", " ")
+    path = " ".join(path.split())[:100]
+    return f"{host} — {path}" if path else host
+
+
+def fetch_warning(exc):
+    # Exception text can contain credentials, URLs and pinned IP addresses.
+    if isinstance(exc, (requests.Timeout, TimeoutError)):
+        return "fetch failed: timeout"
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        status = exc.response.status_code
+        if type(status) is int and 100 <= status <= 599:
+            return f"fetch failed: HTTP {status}"
+    if isinstance(exc, FetchError):
+        message = str(exc)
+        if message == "Total time limit exceeded":
+            return "fetch failed: timeout"
+        if message.startswith("Cannot resolve host:"):
+            return "fetch failed: DNS resolution failed"
+        if message in {"Response is too large", "Too many redirects",
+                       "Redirect without a location", "Refusing to fetch a non-public address",
+                       "Only HTTP(S) URLs with a host are allowed",
+                       "URLs with credentials are not allowed", "Invalid URL port",
+                       "Invalid DNS address"}:
+            return f"fetch failed: {message.lower()}"
+        return "fetch failed: request refused or unavailable"
+    return "fetch failed: network error"
 
 
 @dataclass
@@ -161,6 +204,7 @@ class Context:
     max_redirects: int = MAX_REDIRECTS
     total_timeout: float = TOTAL_TIMEOUT
     clock: Any = time.monotonic
+    user_agent: str = field(default_factory=default_user_agent)
 
     def __post_init__(self):
         if self.http is None:
@@ -195,7 +239,10 @@ class Context:
             adapter = None
             current = urlsplit(url)
             first_origin = (current.scheme, current.netloc) == (origin.scheme, origin.netloc)
-            hop_kwargs = kwargs if first_origin else {}
+            hop_kwargs = dict(kwargs) if first_origin else {}
+            headers = CaseInsensitiveDict(hop_kwargs.get("headers") or {})
+            headers["User-Agent"] = self.user_agent
+            hop_kwargs["headers"] = headers
             if isinstance(self.http, requests.Session):
                 for address in addresses:
                     remaining = deadline - self.clock()
@@ -222,6 +269,9 @@ class Context:
                         raise FetchError("Redirect without a location")
                     url, params = urljoin(url, location), None
                     continue
+                status = getattr(response, "status_code", 200)
+                if 400 <= status <= 599:
+                    raise requests.HTTPError(response=response)
                 response.raise_for_status()
                 return self._read(response, headers, url, deadline)
             finally:

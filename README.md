@@ -35,9 +35,20 @@ Edit [snapvault.yml](snapvault.yml) to change output paths, filename patterns,
 the attachment limit, cleanup behavior or templates. To use the Obsidian card
 set template to templates/examples/obsidian-inbox-card.md.
 
+Notes default to `{date}-{slug}.md`, for example
+`2026-01-01-markdown.md`. The slug uses lowercase ASCII letters, digits
+and hyphens. An empty slug uses the capture ID, and a filename collision
+adds `-<id>` before the extension. Set `filename_pattern: "{id}.md"`
+to retain ID-based filenames.
+
+HTTP requests identify Snapvault with its installed version and project URL.
+Set `user_agent` in snapvault.yml to override this header. When extraction
+falls back to a link or minimal note, the reason appears in Actions warnings
+and the note's `warnings` frontmatter list (`uyari` in the Obsidian card).
+
 Templates support {{title}}, {{body}}, {{user_note}}, {{url}}, {{id}},
 {{created_at}}, {{source_type}}, {{platform}}, {{attachments}},
-{{attachment_urls}}, {{metadata}}, {{source_section}} and {{files_section}}.
+{{attachment_urls}}, {{metadata}}, {{warnings}}, {{source_section}} and {{files_section}}.
 Append _yaml to a field to render its value safely in YAML frontmatter.
 
 Run locally with Python 3.11 or newer:

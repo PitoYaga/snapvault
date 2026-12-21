@@ -4,7 +4,7 @@ from html.parser import HTMLParser
 from itertools import chain
 from urllib.parse import urljoin
 
-from snapvault.models import Note
+from snapvault.models import Note, fallback_title, fetch_warning
 from snapvault.render import (
     CodeBlock,
     Emphasis,
@@ -204,15 +204,20 @@ def matches(capture):
 def extract(capture, ctx):
     url = capture["url"]
     fallback = [Paragraph([Link("Open article", url)])]
+    title = fallback_title(url)
+    try:
+        fetched = ctx.get(url)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return Note(title, fallback, warnings=[fetch_warning(exc)])
     try:
         parser = ArticleParser()
-        fetched = ctx.get(url)
         parser.feed(fetched.text)
         parser.close()
         body = blocks((parser.main or parser.root).children, fetched.url or url)
-        title = ""
+        if not body:
+            return Note(title, fallback, warnings=["parse failed: no article content"])
         if parser.title:
-            title = "".join(plain(child) for child in parser.title.children).strip()
-        return Note(title or url, body or fallback)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return Note(url, fallback)
+            title = "".join(plain(child) for child in parser.title.children).strip() or title
+        return Note(title, body)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return Note(title, fallback, warnings=["parse failed: invalid article"])

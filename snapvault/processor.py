@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -16,7 +17,7 @@ from urllib.parse import quote, urlsplit
 import yaml
 
 from snapvault.extractors import extract
-from snapvault.models import Context
+from snapvault.models import Context, default_user_agent
 from snapvault.render import (
     BLOCK_LIMIT,
     OUTPUT_LIMIT,
@@ -36,7 +37,8 @@ DEFAULTS = {
     "notes_dir": "notes",
     "attachments_dir": "notes/attachments",
     "template": "templates/default.md",
-    "filename_pattern": "{id}.md",
+    "filename_pattern": "{date}-{slug}.md",
+    "user_agent": default_user_agent(),
     "after_process": "delete",
     "max_file_mb": 25,
     "embed_remote_images": False,
@@ -224,6 +226,7 @@ def render(template, capture, note, source, links, embed_remote_images=False):
         "attachment_urls": json.dumps([target for _, target in links]),
         "attachments": attachments,
         "metadata": one_line(json.dumps(metadata, ensure_ascii=False, default=str)),
+        "warnings": one_line(json.dumps(note.warnings)),
     }
     values["source_section"] = f"## Source\n\n{values['url']}" if url else ""
     values["files_section"] = f"## Files\n\n{attachments}" if links else ""
@@ -238,6 +241,7 @@ def render(template, capture, note, source, links, embed_remote_images=False):
         "body": values["body"],
         "attachment_urls": [target for _, target in links],
         "metadata": metadata,
+        "warnings": note.warnings,
     })
     values["obsidian_url_field"] = f"url: {yaml_value(clean_metadata(url))}\n" if url else ""
     values["obsidian_attachments_field"] = (
@@ -340,6 +344,9 @@ def load_config(root):
         raise ValueError("Invalid after_process")
     if not isinstance(config["filename_pattern"], str):
         raise TypeError("Invalid filename_pattern")
+    agent = config["user_agent"]
+    if not isinstance(agent, str) or not agent.strip() or not agent.isascii() or not agent.isprintable():
+        raise ValueError("Invalid user_agent")
     for key in ("notes_dir", "attachments_dir"):
         relative = inside(root, config[key]).relative_to(root)
         if relative.parts[0] in PROTECTED_DIRS:
@@ -376,10 +383,13 @@ def file_digest(path):
 
 def commit(settings, folder, capture, note, source, marker):
     root, identifier = settings.root, capture["id"]
-    slug = truncate_bytes(re.sub(r"[^\w-]+", "-", note.title).strip("-"), SLUG_BYTES)
-    slug = slug.strip("-") or "capture"
+    title = truncate_bytes(re.sub(r"[^\w-]+", "-", note.title).strip("-"), SLUG_BYTES)
+    title = title.strip("-") or "capture"
+    ascii_title = unicodedata.normalize("NFKD", note.title).encode("ascii", "ignore").decode()
+    slug = truncate_bytes(re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-"), SLUG_BYTES)
+    slug = slug.rstrip("-") or identifier
     filename = settings.config["filename_pattern"].format(
-        id=identifier, title=slug, date=capture["created_at"][:10], source_type=source
+        id=identifier, title=title, slug=slug, date=capture["created_at"][:10], source_type=source
     )
     if any(len(part.encode("utf-8")) > NAME_BYTES for part in Path(filename).parts):
         raise ValueError("Generated note filename is too long")
@@ -397,14 +407,17 @@ def commit(settings, folder, capture, note, source, marker):
                 raise ValueError("Note exists but is not owned by this capture")
             owned = True
     else:
-        if os.path.lexists(target):
-            raise ValueError("Note filename already exists or is reserved")
+        reserved = set()
         for record in marker.parent.glob("*.pending"):
             try:
-                other = read_pending(record, settings)[0]
+                reserved.add(read_pending(record, settings)[0])
             except ValueError:
                 continue
-            if other == target:
+        if os.path.lexists(target) or target in reserved:
+            suffix = f"-{identifier}.md"
+            stem = truncate_bytes(target.stem, NAME_BYTES - len(suffix))
+            target = inside(settings.notes, target.parent.relative_to(settings.notes) / (stem + suffix))
+            if os.path.lexists(target) or target in reserved:
                 raise ValueError("Note filename already exists or is reserved")
     links = []
     for item in capture["files"]:
@@ -493,10 +506,12 @@ def handle(settings, folder):
         if not settings.dry_run:
             cleanup_capture(settings, folder)
         return
-    ctx = Context(folder) if settings.http is None else Context(folder, settings.http)
+    ctx = Context(folder, settings.http, user_agent=settings.config["user_agent"])
     note, source = extract(capture, ctx)
     if not isinstance(note.title, str) or not isinstance(note.blocks, list):
         raise TypeError("Extractor returned an invalid note")
+    for warning in note.warnings:
+        print(f"::warning::{warning}")
     commit(settings, folder, capture, note, source, marker)
     if settings.dry_run:
         return

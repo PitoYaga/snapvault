@@ -72,7 +72,7 @@ def test_real_git_publish(tmp_path, monkeypatch):
     (local / "unrelated.txt").write_text("untracked")
     assert publish.publish("main") == 0
     files = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main").splitlines()
-    assert "notes/a1b2c3d4.md" in files
+    assert "notes/2026-01-01-literal-png.md" in files
     assert "notes/attachments/a1b2c3d4/[literal].png" in files
     assert not any(path.startswith("inbox/") for path in files)
     assert "unrelated.txt" not in files
@@ -82,9 +82,9 @@ def test_real_git_publish(tmp_path, monkeypatch):
 
 
     # A generated note ignored by Git must yield an actionable failure.
-    (local / ".gitignore").write_text("notes/b1b2c3d4.md\n")
+    (local / ".gitignore").write_text("notes/2026-01-01-hello-world.md\n")
     capture(local, ident="b1b2c3d4")
     assert publish.publish("main") == 1
-    assert "notes/b1b2c3d4.md" not in git(
+    assert "notes/2026-01-01-hello-world.md" not in git(
         "--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main"
     ).splitlines()

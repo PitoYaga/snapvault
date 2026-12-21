@@ -5,7 +5,13 @@ import pytest
 import requests
 
 from snapvault.extractors import extract
-from snapvault.models import Context, FetchError, check_public_url
+from snapvault.models import (
+    Context,
+    FetchError,
+    check_public_url,
+    default_user_agent,
+    fallback_title,
+)
 from snapvault.render import render_blocks
 
 
@@ -242,21 +248,21 @@ URLS = [
 def test_network_errors_fall_back_to_a_plain_note(tmp_path, url, source, error):
     note, name = extract({"kind": "url", "url": url}, Context(tmp_path, Script(error)))
     assert name == source
-    assert note.title == url
+    assert note.title == fallback_title(url)
 
 
 @pytest.mark.parametrize("url,source", URLS)
 def test_blocked_redirect_falls_back(tmp_path, url, source):
     http = Script(redirect("http://127.0.0.1/"))
     note, name = extract({"kind": "url", "url": url}, Context(tmp_path, http))
-    assert (name, note.title) == (source, url)
+    assert (name, note.title) == (source, fallback_title(url))
 
 
 @pytest.mark.parametrize("url,source", URLS)
 def test_oversized_response_falls_back(tmp_path, url, source):
     http = Script(Resp(headers={"Content-Length": "999999999"}))
     note, name = extract({"kind": "url", "url": url}, Context(tmp_path, http))
-    assert (name, note.title) == (source, url)
+    assert (name, note.title) == (source, fallback_title(url))
 
 
 def serve(tmp_path, url, payload):
@@ -276,7 +282,7 @@ def test_youtube_survives_malformed_api_data(tmp_path, payload):
     if isinstance(payload, dict) and payload.get("title") == "T":
         assert note.title == "T" and note.metadata["channel"] == ""
     else:
-        assert note.title == "https://youtu.be/example"
+        assert note.title == "youtu.be — example"
 
 
 @pytest.mark.parametrize("payload", [
@@ -292,7 +298,7 @@ def test_x_survives_malformed_api_data(tmp_path, payload):
     url = "https://x.com/example/status/123"
     note, name = serve(tmp_path, url, payload)
     assert name == "x"
-    assert note.title == url
+    assert note.title == fallback_title(url)
     assert url in render_blocks(note.blocks)
 
 
@@ -306,7 +312,7 @@ def test_x_status_without_id_makes_no_request(tmp_path):
     http = Script()
     note, name = extract({"kind": "url", "url": "https://x.com/example"}, Context(tmp_path, http))
     assert name == "x" and http.calls == []
-    assert note.title == "https://x.com/example"
+    assert note.title == "x.com — example"
 
 
 def test_article_decodes_character_references_as_text(tmp_path):
@@ -364,8 +370,56 @@ def test_pinned_fallback_and_cross_origin_headers(tmp_path, monkeypatch):
     assert calls[1].headers["Authorization"] == "private"
     assert "Authorization" not in calls[2].headers
     assert "X-Session-Token" not in calls[2].headers
+    assert all(request.headers["User-Agent"] == default_user_agent() for request in calls)
 
 
 def test_session_without_resolver_has_clear_error(tmp_path):
     with pytest.raises(FetchError, match="resolver is required"):
         Context(tmp_path, requests.Session()).get("https://example.org/")
+
+
+@pytest.mark.parametrize("url,source", URLS)
+@pytest.mark.parametrize("response,warning", [
+    (Resp(403), "fetch failed: HTTP 403"),
+    (requests.Timeout("https://10.0.0.1/?token=secret"), "fetch failed: timeout"),
+    (requests.ConnectionError("https://10.0.0.1/?token=secret"), "fetch failed: network error"),
+])
+def test_safe_fallback_warning(tmp_path, url, source, response, warning):
+    note, name = extract({"kind": "url", "url": url}, Context(tmp_path, Script(response)))
+    assert name == source
+    assert note.warnings == [warning]
+
+
+@pytest.mark.parametrize("url,source", URLS)
+def test_parse_fallback_warning(tmp_path, url, source):
+    note, name = serve(tmp_path, url, b"<script>secret</script>")
+    assert name == source
+    assert len(note.warnings) == 1
+    assert note.warnings[0].startswith("parse failed:")
+    assert "secret" not in note.warnings[0]
+
+
+def test_user_agent_on_mock_redirects(tmp_path):
+    http = Script(redirect("https://other.example/next"), Resp())
+    Context(tmp_path, http, user_agent="Custom/1").get(
+        "https://example.org/", headers={"Authorization": "private", "user-agent": "wrong"}
+    )
+    assert dict(http.calls[0][1]["headers"]) == {
+        "Authorization": "private", "User-Agent": "Custom/1"
+    }
+    assert dict(http.calls[1][1]["headers"]) == {"User-Agent": "Custom/1"}
+
+
+def test_user_agent_version_metadata(monkeypatch):
+    from snapvault import models
+
+    monkeypatch.setattr(models, "version", lambda name: "9.8.7")
+    assert default_user_agent() == (
+        "snapvault/9.8.7 (+https://github.com/bilalfarukozdemir/snapvault)"
+    )
+
+    def missing(name):
+        raise models.PackageNotFoundError(name)
+
+    monkeypatch.setattr(models, "version", missing)
+    assert default_user_agent().startswith("snapvault/dev ")

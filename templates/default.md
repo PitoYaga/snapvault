@@ -7,6 +7,7 @@ platform: {{platform_yaml}}
 url: {{url_yaml}}
 attachments: {{attachment_urls_yaml}}
 metadata: {{metadata_yaml}}
+warnings: {{warnings_yaml}}
 ---
 
 # {{title}}

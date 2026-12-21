@@ -79,7 +79,7 @@ def test_ready_dry_run_idempotency(repo):
     assert folder.exists()
     assert not (repo / "notes").exists()
     assert process(repo) == 0
-    target = repo / "notes/a1b2c3d4.md"
+    target = repo / "notes/2026-01-01-hello-world.md"
     original = target.read_text()
     assert not folder.exists()
     assert "Hello: world" in original
@@ -124,12 +124,12 @@ def test_obsidian_template(repo):
     capture(repo, attachment=True)
     (repo / "snapvault.yml").write_text("template: templates/examples/obsidian-inbox-card.md\n")
     assert process(repo) == 0
-    note = (repo / "notes/a1b2c3d4.md").read_text()
+    note = (repo / "notes/2026-01-01-image-png.md").read_text()
     metadata = yaml.safe_load(note.split("---", 2)[1])
     assert metadata == {
         "tur": "yakala", "durum": "bekliyor", "kaynak_turu": "file",
         "baslik": "image.png", "yakalandi": "2026-01-01T12:30:00Z",
-        "arac": "android", "ek_urller": ["attachments/a1b2c3d4/image.png"],
+        "arac": "android", "uyari": [], "ek_urller": ["attachments/a1b2c3d4/image.png"],
     }
     assert "## Neden" in note and "Remember this" in note
     assert "## Dosyalar" in note and r"![image.png]" in note
@@ -138,7 +138,7 @@ def test_obsidian_template(repo):
 def test_default_template_with_yaml_special_characters(repo):
     capture(repo)
     assert process(repo) == 0
-    note = (repo / "notes/a1b2c3d4.md").read_text()
+    note = (repo / "notes/2026-01-01-hello-world.md").read_text()
     metadata = yaml.safe_load(note.split("---", 2)[1])
     assert metadata["title"] == "Hello: world"
     assert metadata["source_type"] == "text"
@@ -204,7 +204,7 @@ def test_filename_pattern_cannot_escape_notes(repo):
     (repo / "snapvault.yml").write_text('filename_pattern: "../{id}.md"\n')
     assert process(repo) == 1
     assert "stay inside" in error_text(folder)
-    assert not (repo / "a1b2c3d4.md").exists()
+    assert not (repo / "2026-01-01-hello-world.md").exists()
 
 
 def test_absolute_filename_pattern_rejected(repo):
@@ -299,11 +299,11 @@ def test_temporary_file_symlinks_are_not_followed(repo, outside):
     victim.write_text("keep")
     notes = repo / "notes"
     notes.mkdir()
-    for name in ("a1b2c3d4.md.snapvault-tmp", "ERROR.md.snapvault-tmp"):
+    for name in ("2026-01-01-hello-world.md.snapvault-tmp", "ERROR.md.snapvault-tmp"):
         (notes / name).symlink_to(victim)
     assert process(repo) == 0
     assert victim.read_text() == "keep"
-    assert "Hello: world" in (notes / "a1b2c3d4.md").read_text()
+    assert "Hello: world" in (notes / "2026-01-01-hello-world.md").read_text()
 
 
 def test_existing_note_symlink_is_never_written_through(repo, outside):
@@ -311,7 +311,7 @@ def test_existing_note_symlink_is_never_written_through(repo, outside):
     victim = outside / "victim.txt"
     victim.write_text("keep")
     (repo / "notes").mkdir()
-    (repo / "notes/a1b2c3d4.md").symlink_to(victim)
+    (repo / "notes/2026-01-01-hello-world.md").symlink_to(victim)
     assert process(repo) == 1
     assert victim.read_text() == "keep"
     assert "Symbolic links" in error_text(folder)
@@ -357,12 +357,13 @@ def test_filename_collision_does_not_overwrite(repo):
     (repo / "snapvault.yml").write_text('filename_pattern: "{title}.md"\n')
     first = capture(repo)
     second = capture(repo, timestamp="20260102T123000Z", ident="b1b2c3d4")
-    assert process(repo) == 1
+    assert process(repo) == 0
     note = repo / "notes/Hello-world.md"
     original = note.read_text()
     assert not first.exists()
-    assert "already exists" in error_text(second)
-    assert not (repo / ".snapvault/processed/b1b2c3d4.json").exists()
+    assert not second.exists()
+    assert (repo / "notes/Hello-world-b1b2c3d4.md").exists()
+    assert (repo / ".snapvault/processed/b1b2c3d4.json").exists()
     assert not list((repo / ".snapvault/processed").glob("*.pending"))
     assert note.read_text() == original
 
@@ -371,10 +372,11 @@ def test_pending_reservation_by_other_capture_blocks_target(repo):
     folder = capture(repo)
     state = repo / ".snapvault/processed"
     state.mkdir(parents=True)
-    (state / "deadbeef.pending").write_text(json.dumps({"note": "notes/a1b2c3d4.md"}))
-    assert process(repo) == 1
-    assert "reserved" in error_text(folder)
-    assert not (repo / "notes/a1b2c3d4.md").exists()
+    (state / "deadbeef.pending").write_text(json.dumps({"note": "notes/2026-01-01-hello-world.md"}))
+    assert process(repo) == 0
+    assert not folder.exists()
+    assert (repo / "notes/2026-01-01-hello-world-a1b2c3d4.md").exists()
+    assert not (repo / "notes/2026-01-01-hello-world.md").exists()
 
 
 def test_failed_note_write_rolls_back_and_retries(repo, monkeypatch):
@@ -382,7 +384,7 @@ def test_failed_note_write_rolls_back_and_retries(repo, monkeypatch):
     real = processor.atomic_write
 
     def failing(path, content, root, exclusive=False):
-        if path.name == "a1b2c3d4.md":
+        if path.name == "2026-01-01-image-png.md":
             raise OSError("disk full")
         return real(path, content, root, exclusive)
 
@@ -390,7 +392,7 @@ def test_failed_note_write_rolls_back_and_retries(repo, monkeypatch):
     assert process(repo) == 1
     assert "disk full" in error_text(folder)
     assert not (repo / "notes/attachments/a1b2c3d4").exists()
-    assert not (repo / "notes/a1b2c3d4.md").exists()
+    assert not (repo / "notes/2026-01-01-image-png.md").exists()
     assert list((repo / ".snapvault/processed").glob("*")) == []
     monkeypatch.undo()
     assert process(repo) == 0
@@ -412,7 +414,7 @@ def test_partial_attachment_copy_rolls_back(repo, monkeypatch):
     monkeypatch.setattr(processor, "copy_regular", failing)
     assert process(repo) == 1
     assert not (repo / "notes/attachments/a1b2c3d4").exists()
-    assert not (repo / "notes/a1b2c3d4.md").exists()
+    assert not (repo / "notes/2026-01-01-image-png.md").exists()
     assert list((repo / ".snapvault/processed").glob("*")) == []
     monkeypatch.undo()
     assert process(repo) == 0
@@ -504,7 +506,7 @@ def test_move_mode_resubmission_is_idempotent(repo):
     assert process(repo) == 0
     archived = repo / "processed" / folder.name
     assert (archived / "capture.json").exists()
-    note = repo / "notes/a1b2c3d4.md"
+    note = repo / "notes/2026-01-01-hello-world.md"
     original = note.read_text()
     capture(repo)
     assert process(repo) == 0
@@ -541,7 +543,7 @@ def test_error_report_failure_does_not_stop_other_captures(repo, monkeypatch):
     monkeypatch.setattr(processor, "atomic_write", failing)
     assert process(repo) == 1
     assert not (bad / "ERROR.md").exists()
-    assert (repo / "notes/00000002.md").exists()
+    assert (repo / "notes/2026-01-02-hello-world.md").exists()
     assert not good.exists()
 
 
@@ -550,7 +552,7 @@ def test_one_invalid_capture_does_not_block_valid_one(repo):
     capture(repo, timestamp="20260102T000000Z", ident="00000002")
     assert process(repo) == 1
     assert "client" in error_text(bad)
-    assert (repo / "notes/00000002.md").exists()
+    assert (repo / "notes/2026-01-02-hello-world.md").exists()
 
 
 def test_missing_field_message(repo):
@@ -571,7 +573,7 @@ def test_unknown_template_field_is_reported(repo):
     (repo / "snapvault.yml").write_text("template: templates/bad.md\n")
     assert process(repo) == 1
     assert "nope" in error_text(folder)
-    assert not (repo / "notes/a1b2c3d4.md").exists()
+    assert not (repo / "notes/2026-01-01-hello-world.md").exists()
 
 
 # --- File names and Unicode ---------------------------------------------------------------
@@ -605,7 +607,7 @@ def test_frontmatter_survives_special_unicode(repo):
     platform = "a\x85b\x7fc\u2028d\u2029e\ufeff f: g # h \U0001f600 ü\x1b"
     capture(repo, extra={"client": {"name": "T", "version": "1", "platform": platform}})
     assert process(repo) == 0
-    note = (repo / "notes/a1b2c3d4.md").read_text()
+    note = (repo / "notes/2026-01-01-hello-world.md").read_text()
     assert yaml.safe_load(note.split("---", 2)[1])["platform"] == platform.replace("\x7f", "").replace("\x1b", "")
     assert "\x7f" not in note and "\x85" not in note
 
@@ -621,7 +623,7 @@ def test_user_and_extractor_text_cannot_inject_html_or_unsafe_links(repo):
     capture(repo, attachment=True, names=("<b>x.png",),
             extra={"kind": "text", "text": text, "note": "<b>hi</b> [y](data:text/html,x)"})
     assert process(repo) == 0
-    note = (repo / "notes/a1b2c3d4.md").read_text()
+    note = (repo / "notes/2026-01-01-script-alert-1-script-x-javascript-alert-1.md").read_text()
     body = body_of(note).lower()
     assert "<script" not in body and "<img" not in body and "<b>" not in body
     assert "javascript:" not in body and "data:text" not in body
@@ -634,7 +636,7 @@ def test_user_and_extractor_text_cannot_inject_html_or_unsafe_links(repo):
 def test_url_note_title_cannot_start_new_markdown_block(repo):
     capture(repo, extra={"text": "first\nsecond"})
     assert process(repo) == 0
-    assert "# first\n" in (repo / "notes/a1b2c3d4.md").read_text()
+    assert "# first\n" in (repo / "notes/2026-01-01-first.md").read_text()
 
 
 class FakeResponse:
@@ -660,7 +662,7 @@ def test_article_html_character_references_cannot_become_tags(repo):
         "<p>&lt;img src=x onerror=alert(1)&gt; [x](javascript:alert(1))</p></body></html>"
     )
     assert process(repo, http=FakeHTTP(html)) == 0
-    note = (repo / "notes/a1b2c3d4.md").read_text()
+    note = (repo / "notes/2026-01-01-t-script-alert-1-script.md").read_text()
     body = body_of(note).lower()
     assert "<script" not in body and "<img" not in body and "javascript:" not in body
 
@@ -796,7 +798,7 @@ def test_rollback_continues_when_created_file_disappears(repo, monkeypatch):
     real = processor.atomic_write
 
     def failing(path, content, root, exclusive=False):
-        if path.name == "a1b2c3d4.md":
+        if path.name == "2026-01-01-one-png.md":
             (repo / "notes/attachments/a1b2c3d4/one.png").unlink()
             raise OSError("original failure")
         return real(path, content, root, exclusive)
@@ -813,7 +815,7 @@ def test_remote_image_config(repo, embed):
     capture(repo, extra={"kind": "url", "url": "https://example.org/story"}, remove=("text",))
     (repo / "snapvault.yml").write_text(f"embed_remote_images: {str(embed).lower()}\n")
     assert process(repo, http=FakeHTTP('<main><img src="/pixel" alt="picture"></main>')) == 0
-    output = (repo / "notes/a1b2c3d4.md").read_text()
+    output = (repo / "notes/2026-01-01-example-org-story.md").read_text()
     expected = "![picture]" if embed else "[Image: picture]"
     assert expected + "(<https://example.org/pixel>)" in output
 
@@ -834,3 +836,42 @@ def test_processor_limits_title_metadata_and_total_output():
     assert raw["metadata"] == {"truncated": True}
     assert len(output.encode("utf-8")) <= 4_000_000
     assert "(Content truncated.)" in output
+
+@pytest.mark.parametrize("template,key", [
+    ("templates/default.md", "warnings"),
+    ("templates/examples/obsidian-inbox-card.md", "uyari"),
+])
+def test_fallback_warning_and_configured_agent(repo, capsys, template, key):
+    import requests
+
+    class Offline:
+        def get(self, url, **kwargs):
+            assert kwargs["headers"]["User-Agent"] == "Example/1"
+            raise requests.Timeout("https://10.0.0.1/?token=secret")
+
+    capture(repo, extra={
+        "kind": "url", "url": "https://en.wikipedia.org/wiki/Markdown?token=secret",
+    })
+    (repo / "snapvault.yml").write_text(f"template: {template}\nuser_agent: Example/1\n")
+    assert process(repo, http=Offline()) == 0
+    note = (repo / "notes/2026-01-01-en-wikipedia-org-markdown.md").read_text()
+    frontmatter = yaml.safe_load(note.split("---", 2)[1])
+    assert frontmatter[key] == ["fetch failed: timeout"]
+    assert frontmatter.get("title", frontmatter.get("baslik")) == "en.wikipedia.org — Markdown"
+    output = capsys.readouterr().out
+    assert "::warning::fetch failed: timeout" in output
+    assert "secret" not in output and "10.0.0.1" not in output
+
+
+def test_default_slug_and_collision(repo):
+    capture(repo, extra={"text": "Café — Hello, WORLD!"})
+    capture(repo, ident="b1b2c3d4", extra={"text": "Café — Hello, WORLD!"})
+    capture(repo, ident="c1b2c3d4", extra={"text": "漢字!"})
+    capture(repo, ident="d1b2c3d4", extra={"text": "A" * 100})
+    assert process(repo) == 0
+    assert {p.name for p in (repo / "notes").glob("*.md")} == {
+        "2026-01-01-cafe-hello-world.md",
+        "2026-01-01-cafe-hello-world-b1b2c3d4.md",
+        "2026-01-01-c1b2c3d4.md",
+        "2026-01-01-" + "a" * 80 + ".md",
+    }

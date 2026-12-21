@@ -59,6 +59,18 @@ processed/ when after_process is move. On failure the capture stays in inbox
 with ERROR.md describing the error. Correct the failed payload or environment
 and dispatch processing again. A dry run previews outcomes without writing.
 
-The default filename is the ID followed by .md. Custom patterns may use
-{id}, {date}, {title} (sanitized), and {source_type}. Choose unique filenames
-to avoid collisions. Paths in configuration are repository-relative.
+The default filename pattern is `{date}-{slug}.md`, for example
+`2026-01-01-markdown.md`. The date is the UTC capture date (YYYY-MM-DD).
+The slug is the title converted to lowercase ASCII letters, digits and
+hyphens, limited to 80 bytes, or the capture ID if empty. Custom patterns
+may use {id}, {date}, {slug}, {title} (sanitized), and {source_type}.
+A collision adds `-<id>` before .md while respecting the filename byte
+limit. A second collision is an error. Paths in configuration are
+repository-relative.
+
+Extraction failures that allow a fallback note produce a short, safe
+warning in the action log and the note frontmatter. The fallback title
+uses the URL host and a shortened path component. The default HTTP
+User-Agent is `snapvault/<version> (+https://github.com/bilalfarukozdemir/snapvault)`
+(version is dev when package metadata is unavailable). It can be overridden
+with the user_agent configuration field.

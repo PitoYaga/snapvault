@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from snapvault.extractors import extract
-from snapvault.models import Context
+from snapvault.models import Context, fallback_title
 from snapvault.render import render_blocks
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -45,7 +45,7 @@ def test_remote_extractors(tmp_path, url, fixture, source, title, body):
     assert "hidden" not in render_blocks(note.blocks)
     fallback, name = extract(capture, Context(tmp_path, HTTP()))
     assert name == source
-    assert fallback.title == url
+    assert fallback.title == fallback_title(url)
     assert url in render_blocks(fallback.blocks) or "Transcript unavailable" in render_blocks(fallback.blocks)
 
 
