@@ -65,6 +65,10 @@ success the original capture directory is deleted by default, or moved to
 processed/ when after_process is move. On failure the capture stays in inbox
 with ERROR.md describing the error. Correct the failed payload or environment
 and dispatch processing again. A dry run previews outcomes without writing.
+`snapvault new --url URL | --text TEXT [--title T] [--repo-root DIR]` writes a
+validated, READY capture to the inbox and prints its path; `--title` is stored
+as the optional `note`. Processing prints each created note's path, or a short
+message when the inbox holds no READY capture.
 
 The default filename pattern is `{date}-{slug}.md`, for example
 `2026-01-01-markdown.md`. The date is the UTC capture date (YYYY-MM-DD).

@@ -514,6 +514,7 @@ def commit(settings, folder, capture, note, source, marker):
     settings.changes.add(marker)
     if had_pending:
         settings.changes.add(pending)
+    return target
 
 
 def capture_digest(capture):
@@ -569,11 +570,11 @@ def handle(settings, folder):
         raise TypeError("Extractor returned an invalid note")
     for warning in note.warnings:
         print(f"::warning::{log_text(warning)}")
-    commit(settings, folder, capture, note, source, marker)
+    target = commit(settings, folder, capture, note, source, marker)
     if settings.dry_run:
         return
     cleanup_capture(settings, folder)
-    print(f"Processed {log_text(folder.name)}")
+    print(f"Processed {log_text(folder.name)} -> {log_text(target.relative_to(settings.root))}")
 
 
 def describe(exc):
@@ -606,10 +607,12 @@ def process(root, dry_run=False, http=None, changes=None):
     if inbox.is_symlink() or (inbox.exists() and not inbox.is_dir()):
         print("Failed inbox: inbox must be a regular directory, not a symbolic link")
         return 1
-    if not inbox.exists():
+    folders = sorted(inbox.iterdir()) if inbox.is_dir() else []
+    if not any(folder.is_symlink() or os.path.lexists(folder / "READY") for folder in folders):
+        print("Nothing to process: the inbox has no READY captures.")
         return 0
     failures = 0
-    for folder in sorted(inbox.iterdir()):
+    for folder in folders:
         if folder.is_symlink():
             failures += 1
             print(f"Failed {log_text(folder.name)}: symbolic links are not allowed in the inbox")
