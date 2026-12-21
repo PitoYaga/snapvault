@@ -60,6 +60,7 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
                             problems += when (e) {
                                 is AttachmentStream.PdfTooLarge -> context.getString(R.string.err_pdf_too_large, SizeMath.mb(limit))
                                 is AttachmentStream.UnsupportedType -> context.getString(R.string.err_unsupported)
+                                is com.ironcoreapps.snapvault.core.GuardedRead.Stalled -> context.getString(R.string.err_provider_stalled)
                                 else -> context.getString(R.string.err_unreadable)
                             }
                         }

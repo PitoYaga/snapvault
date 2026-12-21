@@ -14,6 +14,7 @@ import com.ironcoreapps.snapvault.core.Format
 import com.ironcoreapps.snapvault.core.IncomingCopier
 import com.ironcoreapps.snapvault.core.LOG_TAG
 import com.ironcoreapps.snapvault.core.UploadWorker
+import com.ironcoreapps.snapvault.core.errorKind
 import com.ironcoreapps.snapvault.data.QueueRecord
 import com.ironcoreapps.snapvault.data.QueueStore
 import com.ironcoreapps.snapvault.ui.ShareScreen
@@ -101,13 +102,14 @@ class ShareActivity : ComponentActivity() {
             }
             if (result.exceptionOrNull() is java.util.concurrent.CancellationException) return@launch
             incoming = result.getOrNull()
-            result.getOrNull()?.errors?.forEach { Log.w(LOG_TAG, "read problem: $it") }
+            // Never log URIs, file names or provider messages: only counts and the error kind.
+            result.getOrNull()?.errors?.size?.takeIf { it > 0 }?.let { Log.w(LOG_TAG, "read problems: $it") }
             preparing = false
             result.exceptionOrNull()?.let {
-                Log.w(LOG_TAG, "content could not be read", it)
+                Log.w(LOG_TAG, "content could not be read: ${errorKind(it)}")
                 Toast.makeText(
                     this@ShareActivity,
-                    getString(R.string.toast_content_unreadable, it.message.orEmpty()),
+                    getString(R.string.toast_content_unreadable, getString(R.string.err_provider_failed)),
                     Toast.LENGTH_LONG,
                 ).show()
             }

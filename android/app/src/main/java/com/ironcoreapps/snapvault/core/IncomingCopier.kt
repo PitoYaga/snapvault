@@ -57,6 +57,7 @@ object IncomingCopier {
                 parts.forEach { it.file.delete() }
                 throw e
             } catch (e: Exception) {
+                // Only our own fixed texts are shown: a provider's raw message is never passed on.
                 errors += context.getString(
                     R.string.err_copy_failed,
                     uri.lastPathSegment ?: "?",
@@ -66,7 +67,8 @@ object IncomingCopier {
                             SizeMath.mb(AttachmentStream.MAX_TOTAL_SHARE_BYTES),
                         )
                         is ForbiddenUri -> context.getString(R.string.err_uri_refused)
-                        else -> e.message ?: e.javaClass.simpleName
+                        is GuardedRead.Stalled -> context.getString(R.string.err_provider_stalled)
+                        else -> context.getString(R.string.err_provider_failed)
                     },
                 )
             }
@@ -84,11 +86,36 @@ object IncomingCopier {
      */
     fun copyPicked(context: Context, uri: Uri, pdfOnly: Boolean, limitBytes: Long): Part {
         if (!UriPolicy.isAllowed(uri.scheme, uri.authority, context.packageName)) throw ForbiddenUri()
+        val held = java.util.concurrent.atomic.AtomicReference<java.io.Closeable?>()
+        val targetRef = java.util.concurrent.atomic.AtomicReference<File?>()
+        return GuardedRead.run(
+            stallMillis = GuardedRead.STALL_MILLIS,
+            cancelled = { false },
+            abort = {
+                held.get()?.let { runCatching { it.close() } }
+                targetRef.get()?.delete()
+            },
+        ) { progress -> copyPickedBlocking(context, uri, pdfOnly, limitBytes, held, targetRef, progress) }
+    }
+
+    private fun copyPickedBlocking(
+        context: Context,
+        uri: Uri,
+        pdfOnly: Boolean,
+        limitBytes: Long,
+        held: java.util.concurrent.atomic.AtomicReference<java.io.Closeable?>,
+        targetRef: java.util.concurrent.atomic.AtomicReference<File?>,
+        progress: () -> Unit,
+    ): Part {
         val name = displayName(context, uri)
         val providerMime = context.contentResolver.getType(uri)
         val target = File(incomingDir(context), UUID.randomUUID().toString() + "-" + AttachmentNames.sanitize(name))
+        targetRef.set(target)
+        progress()
         try {
-            return context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
+            return context.contentResolver.openInputStream(uri)?.also { held.set(it) }
+                ?.let { GuardedRead.ProgressInputStream(it, progress) }?.buffered()?.use { input ->
+                progress()
                 input.mark(8)
                 val signature = ByteArray(5)
                 var n = 0
@@ -192,21 +219,31 @@ object IncomingCopier {
     ): Part {
         // The share activity is exported: file:// (our private files) and our own providers are off limits.
         if (!UriPolicy.isAllowed(uri.scheme, uri.authority, context.packageName)) throw ForbiddenUri()
-        val name = displayName(context, uri)
-        val mime = context.contentResolver.getType(uri) ?: mimeFromName(name)
-        val target = File(dir, UUID.randomUUID().toString().take(8) + "-" + AttachmentNames.sanitize(name))
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output ->
-                    budget.copy(input, output, TooLarge()) {
-                        if (cancelled()) throw java.util.concurrent.CancellationException("share replaced")
-                    }
-                }
-            } ?: throw IllegalStateException("could not open stream")
-            return Part(target, name, mime, target.length())
-        } catch (e: Throwable) {
-            target.delete() // never leave a partial copy behind
-            throw e
+        // Every provider call (name, type, open, read) can block: all of it runs under the guard.
+        val held = java.util.concurrent.atomic.AtomicReference<java.io.Closeable?>()
+        val targetRef = java.util.concurrent.atomic.AtomicReference<File?>()
+        return GuardedRead.run(
+            stallMillis = GuardedRead.STALL_MILLIS,
+            cancelled = cancelled,
+            abort = {
+                held.get()?.let { runCatching { it.close() } }
+                targetRef.get()?.delete()
+            },
+        ) { progress ->
+            val name = displayName(context, uri)
+            val mime = context.contentResolver.getType(uri) ?: mimeFromName(name)
+            val target = File(dir, UUID.randomUUID().toString().take(8) + "-" + AttachmentNames.sanitize(name))
+            targetRef.set(target)
+            progress()
+            GuardedRead.copyToFile(
+                open = { context.contentResolver.openInputStream(uri) },
+                target = target,
+                budget = budget,
+                tooLarge = TooLarge(),
+                held = held,
+                progress = progress,
+            )
+            Part(target, name, mime, target.length())
         }
     }
 

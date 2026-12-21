@@ -112,6 +112,8 @@
     <string name="err_unreadable">Seçilen dosya okunamadı; eklenmedi.</string>
     <string name="err_copy_failed">Kopyalanamadı (%1$s): %2$s</string>
     <string name="err_share_too_large">dosya %1$s kopyalama sınırını aşıyor</string>
+    <string name="err_provider_stalled">paylaşan uygulama yanıt vermeyi bıraktı; yeniden paylaşmayı dene</string>
+    <string name="err_provider_failed">paylaşan uygulama dosyayı veremedi</string>
     <string name="err_uri_refused">yalnız diğer uygulamaların paylaştığı içerik kabul edilir</string>
     <string name="err_content_mismatch">Depoda aynı adlı bir dosya var ama içeriği farklı; hiçbir şey yayımlanmadı: %1$s</string>
     <string name="video_too_long">%1$d sn\'lik video en düşük kalitede bile %2$s sınırına sığmıyor (kalan: %3$d kbps, taban: %4$d kbps)</string>
