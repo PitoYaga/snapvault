@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.After
 import org.junit.Test
 
 private fun awaitIgnoringInterrupt(gate: CountDownLatch) {
@@ -29,16 +30,28 @@ private fun awaitIgnoringInterrupt(gate: CountDownLatch) {
 }
 
 class GuardedReadTest {
-    private fun waitUntil(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-        while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
-        return condition()
+    private val readers = GuardedRead.pool("test-reader")
+    private val closers = GuardedRead.pool("test-closer")
+
+    @After
+    fun stopPools() {
+        readers.shutdownNow()
+        closers.shutdownNow()
     }
+
+    private fun <T> runGuarded(
+        stallMillis: Long,
+        cancelled: () -> Boolean,
+        abort: () -> Unit,
+        held: AtomicReference<java.io.Closeable?> = AtomicReference(),
+        body: (() -> Unit) -> T,
+    ): T = GuardedRead.run(stallMillis, cancelled, abort, held, readers, closers, body)
 
     /** Delivers [first] bytes, then blocks until [release] (ignores close, like a hostile provider). */
     private class BlockingStream(private val first: Int, val release: CountDownLatch = CountDownLatch(1)) : InputStream() {
         var delivered = 0
-        @Volatile var closed = false
+        val closed = CountDownLatch(1)
+        val blocked = CountDownLatch(1)
         override fun read(): Int = throw UnsupportedOperationException()
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (delivered < first) {
@@ -46,10 +59,11 @@ class GuardedReadTest {
                 delivered += n
                 return n
             }
+            blocked.countDown()
             awaitIgnoringInterrupt(release)
             return -1
         }
-        override fun close() { closed = true }
+        override fun close() { closed.countDown() }
     }
 
     private fun tempTarget(): File = File.createTempFile("guarded", ".bin").also { it.delete() }
@@ -61,18 +75,22 @@ class GuardedReadTest {
         val held = AtomicReference<java.io.Closeable?>()
         val started = System.nanoTime()
         try {
-            GuardedRead.run(stallMillis = 300, cancelled = { false }, held = held, abort = { target.delete() }) { progress ->
+            runGuarded(stallMillis = 300, cancelled = { false }, held = held, abort = { target.delete() }) { progress ->
                 GuardedRead.copyToFile({ stream }, target, AttachmentStream.MAX_TOTAL_SHARE_BYTES, IllegalStateException(), held, progress)
             }
             fail("expected Stalled")
         } catch (e: GuardedRead.Stalled) {
             // expected
         }
-        val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-        assertTrue("gave up too late: $elapsed ms", elapsed < 5_000)
-        assertTrue(waitUntil { stream.closed })
-        assertFalse("partial file must be gone", target.exists())
-        stream.release.countDown() // let the abandoned worker finish
+        try {
+            assertTrue(stream.blocked.count == 0L)
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            assertTrue("gave up too late: $elapsed ms", elapsed < 5_000)
+            assertTrue(stream.closed.await(3, TimeUnit.SECONDS))
+            assertFalse("partial file must be gone", target.exists())
+        } finally {
+            stream.release.countDown()
+        }
     }
 
     @Test
@@ -80,20 +98,21 @@ class GuardedReadTest {
         val stream = BlockingStream(first = 10)
         val target = tempTarget()
         val held = AtomicReference<java.io.Closeable?>()
-        val cancel = AtomicBoolean(false)
-        Thread { Thread.sleep(200); cancel.set(true) }.start()
         val started = System.nanoTime()
         try {
-            GuardedRead.run(stallMillis = 60_000, cancelled = { cancel.get() }, held = held, abort = { target.delete() }) { progress ->
+            runGuarded(stallMillis = 60_000, cancelled = { stream.blocked.count == 0L }, held = held, abort = { target.delete() }) { progress ->
                 GuardedRead.copyToFile({ stream }, target, AttachmentStream.MAX_TOTAL_SHARE_BYTES, IllegalStateException(), held, progress)
             }
             fail("expected cancellation")
         } catch (e: CancellationException) {
             // expected
         }
-        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 5_000)
-        assertFalse(target.exists())
-        stream.release.countDown()
+        try {
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 5_000)
+            assertFalse(target.exists())
+        } finally {
+            stream.release.countDown()
+        }
     }
 
     @Test
@@ -102,7 +121,7 @@ class GuardedReadTest {
         val target = tempTarget()
         val held = AtomicReference<java.io.Closeable?>()
         try {
-            GuardedRead.run(stallMillis = 200, cancelled = { false }, abort = { target.delete() }) { progress ->
+            runGuarded(stallMillis = 200, cancelled = { false }, abort = { target.delete() }) { progress ->
                 GuardedRead.copyToFile({ stream }, target, AttachmentStream.MAX_TOTAL_SHARE_BYTES, IllegalStateException(), held, progress)
             }
             fail("expected Stalled")
@@ -110,7 +129,8 @@ class GuardedReadTest {
             // expected
         }
         stream.release.countDown() // the worker now reads EOF, then finds it was abandoned
-        Thread.sleep(300)
+        readers.shutdown()
+        assertTrue(readers.awaitTermination(3, TimeUnit.SECONDS))
         assertFalse(target.exists())
     }
 
@@ -129,7 +149,7 @@ class GuardedReadTest {
             }
         }
         try {
-            val bytes = GuardedRead.run(200, { false }, {}) { progress ->
+            val bytes = runGuarded(200, { false }, {}) { progress ->
                 try {
                     AttachmentStream.copyLimited(stream, output, remaining, IllegalStateException(), progress)
                     output.size().toLong()
@@ -156,7 +176,7 @@ class GuardedReadTest {
             override fun read(): Int = throw UnsupportedOperationException()
             override fun read(b: ByteArray, off: Int, len: Int): Int {
                 if (pos >= data.size) return -1
-                Thread.sleep(40) // each chunk is slower than the poll interval but well under the stall limit
+                Thread.sleep(40) // simulate a slow provider chunk, well below the stall limit
                 val n = minOf(len, 8192, data.size - pos)
                 System.arraycopy(data, pos, b, off, n)
                 pos += n
@@ -165,7 +185,7 @@ class GuardedReadTest {
         }
         val target = tempTarget()
         val held = AtomicReference<java.io.Closeable?>()
-        GuardedRead.run(stallMillis = 500, cancelled = { false }, abort = { target.delete() }) { progress ->
+        runGuarded(stallMillis = 500, cancelled = { false }, abort = { target.delete() }) { progress ->
             GuardedRead.copyToFile({ slow }, target, AttachmentStream.MAX_TOTAL_SHARE_BYTES, IllegalStateException(), held, progress)
         }
         assertEquals(data.size.toLong(), target.length())
@@ -181,7 +201,7 @@ class GuardedReadTest {
         val target = tempTarget()
         val held = AtomicReference<java.io.Closeable?>()
         try {
-            GuardedRead.run(stallMillis = 1_000, cancelled = { false }, abort = {}) { progress ->
+            runGuarded(stallMillis = 1_000, cancelled = { false }, abort = {}) { progress ->
                 GuardedRead.copyToFile({ boom }, target, AttachmentStream.MAX_TOTAL_SHARE_BYTES, IllegalStateException(), held, progress)
             }
             fail("expected IOException")
@@ -198,7 +218,7 @@ class GuardedReadTest {
         val held = AtomicReference<java.io.Closeable?>()
         val stream = BlockingStream(0)
         try {
-            GuardedRead.run(stallMillis = 200, cancelled = { false }, held = held, abort = { target.delete() }) { progress ->
+            runGuarded(stallMillis = 200, cancelled = { false }, held = held, abort = { target.delete() }) { progress ->
                 GuardedRead.copyToFile({ awaitIgnoringInterrupt(gate); stream }, target,
                     AttachmentStream.MAX_TOTAL_SHARE_BYTES, IllegalStateException(), held, progress)
             }
@@ -207,7 +227,7 @@ class GuardedReadTest {
         } finally {
             gate.countDown()
         }
-        assertTrue(waitUntil { stream.closed })
+        assertTrue(stream.closed.await(3, TimeUnit.SECONDS))
         assertFalse(target.exists())
     }
 
@@ -232,7 +252,7 @@ class GuardedReadTest {
         val started = System.nanoTime()
         try {
             try {
-                GuardedRead.run(200, { false }, { target.delete() }, held) { progress ->
+                runGuarded(200, { false }, { target.delete() }, held) { progress ->
                     GuardedRead.copyToFile({ stream }, target, 100, IllegalStateException(), held, progress)
                 }
                 fail("expected Stalled")
@@ -252,7 +272,7 @@ class GuardedReadTest {
         val target = tempTarget()
         val completed = AtomicBoolean(false)
         try {
-            GuardedRead.run(1000, { completed.get() }, { target.delete() }) {
+            runGuarded(1000, { completed.get() }, { target.delete() }) {
                 target.writeText("complete")
                 completed.set(true)
                 target
@@ -292,17 +312,20 @@ class GuardedReadTest {
         val gate = CountDownLatch(1)
         try {
             repeat(GuardedRead.MAX_WORKERS) {
+                val entered = CountDownLatch(1)
                 try {
-                    GuardedRead.run(200, { false }, {}) {
+                    runGuarded(200, { false }, {}) {
+                        entered.countDown()
                         awaitIgnoringInterrupt(gate)
                     }
                     fail("expected Stalled")
                 } catch (_: GuardedRead.Stalled) {
                 }
+                assertTrue(entered.count == 0L)
             }
             val started = System.nanoTime()
             try {
-                GuardedRead.run(30_000, { false }, {}) { fail("worker ran") }
+                runGuarded(30_000, { false }, {}) { fail("worker ran") }
                 fail("expected Busy")
             } catch (_: GuardedRead.Busy) {
             }

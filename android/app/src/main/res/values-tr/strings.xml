@@ -112,7 +112,8 @@
     <string name="err_unreadable">Seçilen dosya okunamadı; eklenmedi.</string>
     <string name="err_copy_failed">Kopyalanamadı (%1$s): %2$s</string>
     <string name="err_share_too_large">dosya %1$s kopyalama sınırını aşıyor</string>
-    <string name="err_provider_busy">çok fazla yanıt vermeyen sağlayıcı işlemi var; daha sonra yeniden dene</string>
+    <string name="err_provider_busy">çok fazla yanıt vermeyen sağlayıcı işlemi var. Yeniden denemek için uygulamayı kapatıp yeniden aç.</string>
+    <string name="err_attachment_count">Bir kayda en fazla %1$d ek eklenebilir. Daha az dosya seçip yeniden dene.</string>
     <string name="err_provider_stalled">paylaşan uygulama yanıt vermeyi bıraktı; yeniden paylaşmayı dene</string>
     <string name="err_provider_failed">paylaşan uygulama dosyayı veremedi</string>
     <string name="err_uri_refused">yalnız diğer uygulamaların paylaştığı içerik kabul edilir</string>

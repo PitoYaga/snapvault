@@ -43,6 +43,11 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
 
     fun attach(uris: List<Uri>, pdfOnly: Boolean) {
         if (!open || busy || uris.isEmpty()) return
+        val selected = uris.distinct()
+        if (!AttachmentStream.fitsAttachmentCount(attachments.size, selected.size)) {
+            toast(context.getString(R.string.err_attachment_count, AttachmentStream.MAX_ATTACHMENTS))
+            return
+        }
         copying = true
         viewModelScope.launch {
             val accepted = mutableListOf<IncomingCopier.Part>()
@@ -51,7 +56,7 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
             val limit = Settings(context).maxFileBytes
             try {
                 withContext(Dispatchers.IO) {
-                    for (uri in uris.distinct()) {
+                    for (uri in selected) {
                         val job = currentCoroutineContext()
                         job.ensureActive()
                         try {

@@ -28,7 +28,7 @@ object GuardedRead {
     internal const val MAX_WORKERS = 4
     private const val POLL_MILLIS = 50L
 
-    private fun pool(name: String) = ThreadPoolExecutor(
+    internal fun pool(name: String) = ThreadPoolExecutor(
         0, MAX_WORKERS, 30, TimeUnit.SECONDS, SynchronousQueue(),
         { task -> Thread(task, name).apply { isDaemon = true } },
     )
@@ -42,6 +42,8 @@ object GuardedRead {
         cancelled: () -> Boolean,
         abort: () -> Unit,
         held: AtomicReference<Closeable?> = AtomicReference(),
+        readerPool: ThreadPoolExecutor = readers,
+        closerPool: ThreadPoolExecutor = closers,
         body: (progress: () -> Unit) -> T,
     ): T {
         val lastProgress = AtomicLong(System.nanoTime())
@@ -61,7 +63,7 @@ object GuardedRead {
             gaveUp.set(true)
             abort()
             try {
-                closers.execute {
+                closerPool.execute {
                     // Interrupting an interruptible channel may itself invoke blocking close code.
                     task.cancel(true)
                     runCatching { held.getAndSet(null)?.close() }
@@ -74,7 +76,7 @@ object GuardedRead {
 
         if (cancelled()) throw CancellationException("share replaced")
         try {
-            readers.execute(task)
+            readerPool.execute(task)
         } catch (_: RejectedExecutionException) {
             throw Busy()
         }

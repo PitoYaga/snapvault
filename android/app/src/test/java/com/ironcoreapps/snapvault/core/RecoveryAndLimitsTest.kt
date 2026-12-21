@@ -68,12 +68,25 @@ class RecoveryAndLimitsTest {
         assertEquals(setOf("message", "branch", "content"), sent.keys)
     }
 
+    @Test
+    fun captureAttachmentCountIncludesExistingPickerAttachments() {
+        assertTrue(AttachmentStream.fitsAttachmentCount(0, 100))
+        assertFalse(AttachmentStream.fitsAttachmentCount(0, 101))
+        assertTrue(AttachmentStream.fitsAttachmentCount(99, 1))
+        assertFalse(AttachmentStream.fitsAttachmentCount(99, 2))
+        assertFalse(AttachmentStream.fitsAttachmentCount(100, 1))
+    }
+
     private class Over : RuntimeException()
 
     @Test
     fun theShareBudgetCoversAllFilesTogether() {
         val budget = AttachmentStream.ShareBudget(100)
-        fun copy(n: Int) = budget.copy(ByteArrayInputStream(ByteArray(n)), ByteArrayOutputStream(), Over())
+        fun copy(n: Int) {
+            val output = ByteArrayOutputStream()
+            AttachmentStream.copyLimited(ByteArrayInputStream(ByteArray(n)), output, budget.remaining, Over())
+            budget.consume(output.size().toLong())
+        }
         copy(60)
         try {
             copy(41)

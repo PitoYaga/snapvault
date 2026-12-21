@@ -45,6 +45,11 @@ object AttachmentStream {
         }
     }
 
+    const val MAX_ATTACHMENTS = 100
+
+    fun fitsAttachmentCount(existing: Int, incoming: Int): Boolean =
+        incoming <= MAX_ATTACHMENTS - existing
+
     /** Ceiling for all files of one share together. */
     const val MAX_TOTAL_SHARE_BYTES = 200_000_000L
 
@@ -57,19 +62,6 @@ object AttachmentStream {
         fun consume(bytes: Long) {
             require(bytes in 0..remaining)
             used += bytes
-        }
-
-        /** Copies within what is left; a failed copy does not count against the budget. */
-        fun copy(input: InputStream, output: OutputStream, tooLarge: Exception, checkpoint: () -> Unit = {}) {
-            var written = 0L
-            val counting = object : java.io.FilterOutputStream(output) {
-                override fun write(b: ByteArray, off: Int, len: Int) {
-                    out.write(b, off, len)
-                    written += len
-                }
-            }
-            copyLimited(input, counting, remaining, tooLarge, checkpoint)
-            consume(written)
         }
     }
 

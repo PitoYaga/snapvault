@@ -46,11 +46,17 @@ object IncomingCopier {
         val title = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()?.takeIf { it.isNotBlank() }
             ?: intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }
 
+        val uris = streamUris(intent)
+        if (!AttachmentStream.fitsAttachmentCount(0, uris.size)) {
+            return Incoming(null, null, emptyList(), listOf(
+                context.getString(R.string.err_attachment_count, AttachmentStream.MAX_ATTACHMENTS),
+            ))
+        }
         val dir = incomingDir(context)
         val parts = ArrayList<Part>()
         val errors = ArrayList<String>()
         val budget = AttachmentStream.ShareBudget()
-        streamUris(intent).forEach { uri ->
+        uris.forEach { uri ->
             try {
                 parts += copyShared(context, uri, dir, budget, cancelled)
             } catch (e: java.util.concurrent.CancellationException) {
