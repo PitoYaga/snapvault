@@ -113,7 +113,8 @@ class NoteDraft(application: Application) : AndroidViewModel(application) {
                     toast(context.getString(R.string.toast_note_saved))
                     withContext(Dispatchers.IO) { UploadWorker.start(context) }
                 } else {
-                    Log.w(LOG_TAG, "note could not be saved", result.exceptionOrNull())
+                    // Kind only: exception messages may contain file names.
+                    Log.w(LOG_TAG, "note could not be saved: ${com.ironcoreapps.snapvault.core.errorKind(result.exceptionOrNull())}")
                     toast(context.getString(R.string.toast_note_failed, result.exceptionOrNull()?.message.orEmpty()))
                 }
             } finally {

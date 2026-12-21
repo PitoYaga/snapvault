@@ -68,7 +68,7 @@ object VideoShrinker {
 
         val target = SizeMath.targetBytes(limitBytes)
         val (durationMs, sourceHeight) = readDuration(source)
-        Log.d(LOG_TAG, "video shrink: ${source.name} ${SizeMath.mb(bytes)} duration=${durationMs}ms height=$sourceHeight")
+        Log.d(LOG_TAG, "video shrink: ${SizeMath.mb(bytes)} duration=${durationMs}ms height=$sourceHeight")
 
         val tier = if (durationMs > 0) SizeMath.pickTier(durationMs, limitBytes) else null
         if (durationMs > 0 && tier == null) {
