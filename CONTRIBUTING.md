@@ -8,7 +8,7 @@ the development dependencies:
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install '.[dev]'
+python -m pip install -e '.[dev]'
 ```
 
 ### 1. Write the extractor

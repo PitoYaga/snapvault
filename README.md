@@ -40,7 +40,8 @@ cat notes/*.md
 ```
 
 `new` creates a validated capture with `capture.json` and `READY`. Use `--url`
-instead of `--text` to save a link. Both commands accept `--repo-root DIR`,
+instead of `--text` to save a link. Use `new --title "My note"` with either
+input to add a user note. Both commands accept `--repo-root DIR`,
 which defaults to the current directory. The CLI is invoked as `python -m snapvault`.
 
 The processor prints the generated note path. With no ready captures it prints
@@ -111,7 +112,8 @@ before `.md`. Set `filename_pattern: "{id}.md"` for ID-based filenames.
 Templates support `{{title}}`, `{{body}}`, `{{user_note}}`, `{{url}}`, `{{id}}`,
 `{{created_at}}`, `{{source_type}}`, `{{platform}}`, `{{attachments}}`,
 `{{attachment_urls}}`, `{{metadata}}`, `{{warnings}}`, `{{source_section}}` and
-`{{files_section}}`. Append `_yaml` to a field for safe YAML frontmatter values.
+`{{files_section}}`, `{{obsidian_source_section}}`, `{{obsidian_files_section}}`,
+`{{obsidian_url_field}}` and `{{obsidian_attachments_field}}`. Append `_yaml` to a field for safe YAML frontmatter values.
 The `user_agent` setting overrides the default HTTP identification header.
 
 ## Known limits
@@ -122,7 +124,9 @@ The `user_agent` setting overrides the default HTTP identification header.
   incomplete notes.
 - Extraction is best effort. Article notes may have extra whitespace, a Source
   section and image links such as `[Image: picture](<https://example.org/image.png>)`.
-  Remote images are links by default, and remote text may be truncated.
+  For example, `new --url https://www.paulgraham.com/read.html` may include
+  spacer GIF links and translation links alongside the article. Remote images
+  are links by default, and remote text may be truncated.
 - Fetches allow public HTTP(S) only, with up to five redirects, 5 MB and 30 seconds
   per request. Failed extraction can produce a fallback note with a warning in
   its frontmatter and the Actions log.

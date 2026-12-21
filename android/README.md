@@ -28,11 +28,52 @@ and branch, one `PUT /repos/{owner}/{repo}/contents/{path}` per file, commit mes
   match. Larger images and videos are shrunk on the phone first (image: smaller resolution, then
   lower JPEG quality; video: re-encoded to fit). If a file still does not fit, the capture is
   marked as failed with a clear message; PDFs and other files are never altered.
+  The app also limits each capture to 100 attachments and each incoming share to 200 MB.
 - **Errors you have to act on:** 401 (bad or expired token), 403 (token may not write), 404
   (repository or branch not found). They are shown on the capture, and saving corrected settings
   puts those captures back in the queue.
 - **Processing errors:** if the Action leaves an `ERROR.md` in a capture's inbox folder, the
   capture is flagged in the list.
+
+## Build
+
+Use JDK 21 and the Android SDK (API 36). AGP 8.7 requires at least JDK 17.
+Point Gradle at the SDK with `ANDROID_HOME`
+or a `local.properties` file containing `sdk.dir=/path/to/Android/Sdk` (that file is git-ignored).
+
+From the repository root:
+
+```sh
+cd android
+./gradlew testDebugUnitTest assembleDebug
+```
+
+Run subsequent Gradle commands from `android/`. The debug APK is written to
+`app/build/outputs/apk/debug/app-debug.apk`. Add `--offline` if the
+dependencies are already in your Gradle cache and you have no network.
+
+### Release signing (optional)
+
+`./gradlew assembleRelease` produces an **unsigned** APK unless all of these environment
+variables are set:
+
+| Variable | Meaning |
+| --- | --- |
+| `SNAPVAULT_KEYSTORE` | path to your keystore file |
+| `SNAPVAULT_KEYSTORE_PASSWORD` | keystore password |
+| `SNAPVAULT_KEY_ALIAS` | key alias |
+| `SNAPVAULT_KEY_PASSWORD` | key password (defaults to the keystore password) |
+
+No signing material is stored in the repository.
+
+## Install
+
+Install the debug APK on your phone and open **snapvault** (Android 8.0 or later).
+With USB debugging enabled, run from `android/`:
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## Create the GitHub token
 
@@ -49,47 +90,21 @@ The token is stored on the phone encrypted with an AES-256/GCM key held in the A
 it is never written to SharedPreferences in clear text and never logged. If you ever lose the
 phone, revoke the token on GitHub.
 
-## Install and configure
+## Configure
 
-1. Build and install the APK (see below) and open **snapvault**.
-2. Open **Settings** (gear icon) and enter:
+1. Open **Settings** (gear icon) and enter:
    - **Repository**: `owner/repo` (a pasted `https://github.com/owner/repo` URL also works),
-   - **Branch**: the branch the Action watches (default `main`),
+   - **Branch**: the branch to receive captures (default `main`). The workflow runs
+     on pushes to `inbox/**` on any branch.
    - **Fine-grained token**: the token from above,
    - **Max file size (MB)**: leave at 25 unless you changed `max_file_mb`.
-3. Tap **Test connection**: it calls `GET /repos/{owner}/{repo}` and checks that the repository
+2. Tap **Test connection**: it calls `GET /repos/{owner}/{repo}` and checks that the repository
    is reachable and that pushing is allowed, then checks the branch. (For fine-grained tokens
    GitHub reports the *account's* permission on the repository; a token without *Contents:
    Read and write* is only noticed on the first upload, as a 403 on the capture.)
-4. Tap **Save**. Queued captures start uploading.
-5. Share a link from any app and choose **snapvault**, or select text and choose
+3. Tap **Save**. Queued captures start uploading.
+4. Share a link from any app and choose **snapvault**, or select text and choose
    **Send to snapvault**, or use the **Note** button inside the app.
-
-## Build
-
-Requirements: JDK 17 and the Android SDK (API 36). Point Gradle at the SDK with `ANDROID_HOME`
-or a `local.properties` file containing `sdk.dir=/path/to/Android/Sdk` (that file is git-ignored).
-
-```sh
-./gradlew testDebugUnitTest assembleDebug
-```
-
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Add `--offline` if the
-dependencies are already in your Gradle cache and you have no network.
-
-### Release signing (optional)
-
-`./gradlew assembleRelease` produces an **unsigned** APK unless all of these environment
-variables are set:
-
-| Variable | Meaning |
-| --- | --- |
-| `SNAPVAULT_KEYSTORE` | path to your keystore file |
-| `SNAPVAULT_KEYSTORE_PASSWORD` | keystore password |
-| `SNAPVAULT_KEY_ALIAS` | key alias |
-| `SNAPVAULT_KEY_PASSWORD` | key password (defaults to the keystore password) |
-
-No signing material is stored in the repository.
 
 ## Project layout
 
