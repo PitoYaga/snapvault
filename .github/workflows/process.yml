@@ -1,6 +1,8 @@
 name: Process captures
 on:
   push:
+    # Path filters are ignored for tags; without this a release tag would run the job.
+    branches: ['**']
     paths:
       - 'inbox/**'
   workflow_dispatch:
