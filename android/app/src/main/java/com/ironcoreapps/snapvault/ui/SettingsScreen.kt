@@ -74,6 +74,8 @@ fun SettingsScreen(
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TokenLink.url(repository))))
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(context, R.string.token_no_browser, Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.token_no_browser, Toast.LENGTH_LONG).show()
         }
     }
 
