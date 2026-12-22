@@ -95,6 +95,15 @@
     <string name="settings_invalid_repo">Enter the repository as owner/repo.</string>
     <string name="settings_invalid_branch">That is not a valid branch name.</string>
     <string name="settings_need_token">Enter a token first.</string>
+    <string name="token_guide_title">No token yet? Create one in 4 steps</string>
+    <string name="token_guide_step1">Open the button below (GitHub may ask you to sign in).</string>
+    <string name="token_guide_step2_any">Repository access: choose \"Only select repositories\" and pick your snapvault repository.</string>
+    <string name="token_guide_step2_repo">Repository access: choose \"Only select repositories\" and pick %1$s.</string>
+    <string name="token_guide_step3">Permissions: Contents is already set to \"Read and write\" — check it.</string>
+    <string name="token_guide_step4">Tap \"Generate token\", copy it and paste it here.</string>
+    <string name="token_create_button">Create token on GitHub</string>
+    <string name="token_create_new">Create a new token</string>
+    <string name="token_no_browser">No browser found. Open github.com/settings/personal-access-tokens/new yourself.</string>
     <string name="how_title">How it works</string>
     <string name="how_flow">A share is queued and uploaded in the background to inbox/ in your repository: attachments first, then capture.json, and an empty READY file last. The GitHub Action does the rest.</string>
     <string name="how_limit">File size limit: %1$s per file (%2$d MB). Larger images and videos are shrunk before upload.</string>

@@ -89,6 +89,15 @@
     <string name="settings_invalid_repo">Depoyu owner/repo biçiminde gir.</string>
     <string name="settings_invalid_branch">Geçerli bir dal adı değil.</string>
     <string name="settings_need_token">Önce bir token gir.</string>
+    <string name="token_guide_title">Token yok mu? 4 adımda oluştur</string>
+    <string name="token_guide_step1">Aşağıdaki düğmeyi aç (GitHub giriş isteyebilir).</string>
+    <string name="token_guide_step2_any">Repository access: \"Only select repositories\" seç ve snapvault deposunu işaretle.</string>
+    <string name="token_guide_step2_repo">Repository access: \"Only select repositories\" seç ve %1$s deposunu işaretle.</string>
+    <string name="token_guide_step3">Permissions: Contents zaten \"Read and write\" gelir — kontrol et.</string>
+    <string name="token_guide_step4">\"Generate token\"a bas, token\'ı kopyala ve buraya yapıştır.</string>
+    <string name="token_create_button">GitHub\'da token oluştur</string>
+    <string name="token_create_new">Yeni token oluştur</string>
+    <string name="token_no_browser">Tarayıcı bulunamadı. github.com/settings/personal-access-tokens/new adresini kendin aç.</string>
     <string name="how_title">Nasıl çalışır</string>
     <string name="how_flow">Paylaşım kuyruğa düşer ve arka planda deponun inbox/ klasörüne gönderilir: önce ekler, sonra capture.json, en son boş bir READY dosyası. Gerisini GitHub Action yapar.</string>
     <string name="how_limit">Dosya sınırı: dosya başına %1$s (%2$d MB). Daha büyük görsel ve videolar göndermeden önce küçültülür.</string>

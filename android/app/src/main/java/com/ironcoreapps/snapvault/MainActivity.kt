@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Returning from the browser (token page) may recreate the activity: stay on Settings.
+        settingsOpen = savedInstanceState?.getBoolean(STATE_SETTINGS_OPEN, false) ?: false
         noteDraft = ViewModelProvider(this)[NoteDraft::class.java]
         settings = Settings(applicationContext)
         configured = settings.isConfigured
@@ -141,6 +143,15 @@ class MainActivity : ComponentActivity() {
         UploadWorker.start(applicationContext) // pending captures go out; WorkManager holds the network constraint
         autoRefresh()
         periodicProcessingCheck()
+    }
+
+    private companion object {
+        const val STATE_SETTINGS_OPEN = "settings_open"
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_SETTINGS_OPEN, settingsOpen)
     }
 
     /** Android 13+: the foreground-service notification needs the permission to be visible. */
