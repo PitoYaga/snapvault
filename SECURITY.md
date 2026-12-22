@@ -1,4 +1,13 @@
-# Security model
+# Security
+
+## Reporting a vulnerability
+
+Please report security problems privately through
+[GitHub's vulnerability report form](https://github.com/bilalfarukozdemir/snapvault/security/advisories/new),
+not in a public issue. Include the version or commit, the steps to reproduce and the impact.
+Never include a real access token or personal captures.
+
+## Security model
 
 Snapvault processes captures written to the owner's repository using the
 owner's token. The GitHub Action runs a single process on a short-lived,
@@ -9,7 +18,7 @@ this deployment model.
 Shared URLs and fetched page content are untrusted. Malformed or outdated
 clients may create invalid captures, and processing may be interrupted.
 
-## Controls
+### Controls
 
 - HTTP(S) fetches check every redirect and all resolved addresses against
   public-address rules, including embedded IPv4 addresses. Requests connect
